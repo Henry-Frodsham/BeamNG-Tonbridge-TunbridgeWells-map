@@ -337,10 +337,30 @@ def build(ctx):
             return any(abs(x - cx) < 25 and abs(y - cy) < 25 and math.hypot(x - cx, y - cy) < 25 for cx, cy in crossing_pts)
         if not p.oneway:
             wants = (p.width >= 5.5 and (p.rank >= 5 or p.lanes >= 2 or (p.rank == 4 and p.width >= 6)))
+            lm = p.tags.get("lane_markings")
+            zone20 = "zone20" in p.tags.get("maxspeed:type", "") or p.tags.get("maxspeed", "").startswith("20")
+            if lm == "yes":
+                wants = p.width >= 5.0
+            elif lm == "no":
+                wants = False
+            elif zone20 and p.rank <= 5 and p.lanes < 2:
+                wants = False                  # 20 mph zone streets are usually left unmarked (aerial audit)
             if not wants:
+                if zone20 or lm == "no":
+                    st["centre_line_skipped_unmarked"] += 1
                 continue
             ot = p.tags.get("overtaking") or p.tags.get("overtaking:motor_vehicle")
             keep = [not higher_carriage(x, y, p, 0.3) for x, y in rs]
+            hz = [h for h in (ctx.hatched or []) if h["way"] == p.way]
+            if hz:                                  # hand-checked hatched centre strip (TSRGD 1040) replaces the line
+                hat = [any(_near_poly(x, y, h["pts"], 4.0) for h in hz) for x, y in rs]
+                hw_ = max(h["width"] for h in hz)
+                for run_idx in _runs([k and h for k, h in zip(keep, hat)]):
+                    seg = [rs[k] for k in run_idx]
+                    if len(seg) >= 2:
+                        hatched_strip(ctx, seg, hw_, p.zf, W)
+                        st["hatched_centre_m"] += ctx.polyline_len(seg)
+                keep = [k and not h for k, h in zip(keep, hat)]
             for run_idx in _runs(keep):
                 seg = [rs[k] for k in run_idx]
                 if len(seg) < 2:
@@ -466,7 +486,7 @@ def build(ctx):
                            tp[0] + lx * lane_c, tp[1] + ly * lane_c, ux, uy, p.zf, W)
                     st["give_way_triangles"] += 1
             # short hazard centre line on the approach (two-way minor roads wide enough)
-            if not p.oneway and p.width >= 5.0:
+            if not p.oneway and p.width >= 5.0 and p.tags.get("lane_markings") != "no":
                 seg = []
                 for dd in range(int(back) + 1, int(back) + 16):
                     q_, _ = walk(p, at_end, float(dd))
@@ -614,6 +634,9 @@ def build(ctx):
     # ------------------------------------------------------------------ 4b. yellow box junctions (TSRGD 1043)
     for bx in (ctx.boxes or []):
         box_junction(ctx, bx, real_ends, Y)
+    # ------------------------------------------------------------------ 4c. chevrons at splits/merges, car-park bays
+    chevron_areas(ctx, real_ends, W)
+    carpark_bays(ctx, W)
 
     # ------------------------------------------------------------------ 5. traffic calming (OSM): humps, tables, cushions
     for nid, t in ctx.pt_tags.items():
@@ -1045,6 +1068,186 @@ def clear_spot(ctx, x, y, nx, ny, margin=0.45, maxpush=5.0):
     return None
 
 
+def _near_poly(x, y, pts, r):
+    for (ax, ay), (bx_, by_) in zip(pts, pts[1:]):
+        if min(ax, bx_) - r > x or max(ax, bx_) + r < x or min(ay, by_) - r > y or max(ay, by_) + r < y:
+            continue
+        dx, dy = bx_ - ax, by_ - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+        if math.hypot(x - ax - t * dx, y - ay - t * dy) < r:
+            return True
+    return False
+
+
+def hatched_strip(ctx, seg, width, z_of, mat):
+    """Hatched centre (TSRGD 1040.2): broken boundary lines either side, diagonal hatching between."""
+    hw = width / 2
+    for o in (-hw, hw):
+        paint_line(ctx, ctx.offset_line(seg, o), 0.1, (2.0, 1.0), z_of, mat, phase=0.0)
+    dense = ctx.resample(seg, 0.5)
+    ns = ctx.normals(dense)
+    acc, nxt = 0.0, 1.5
+    for k in range(1, len(dense)):
+        acc += math.dist(dense[k - 1], dense[k])
+        if acc < nxt or k + 3 >= len(dense):
+            continue
+        nxt = acc + 3.0
+        (x, y), (nx, ny) = dense[k], ns[k]
+        tx, ty = ny, -nx                                 # along the road
+        a = (x + nx * (hw - 0.15) - tx * (hw - 0.15), y + ny * (hw - 0.15) - ty * (hw - 0.15))
+        b = (x - nx * (hw - 0.15) + tx * (hw - 0.15), y - ny * (hw - 0.15) + ty * (hw - 0.15))
+        paint_line(ctx, [a, b], 0.15, None, z_of, mat, step=0.3)
+
+
+def chevron_areas(ctx, real_ends, W):
+    """Chevrons (TSRGD 1042) in the wedge where a one-way road splits in two (slip roads, one-way splits) or two
+    merge: paved, solid boundary along both branch edges, chevrons pointing at the oncoming traffic."""
+    st = ctx.stats
+    done = set()
+    for n, ends in ctx.ends_at.items():
+        allr = [(q, a) for q, a in real_ends(n) if not q.roundabout and q.rank >= 4]
+        ones = [(q, a) for q, a in allr if q.oneway]
+        if len(ones) < 2 or n not in ctx.nodepos:
+            continue
+        nx0, ny0 = ctx.nodepos[n]
+        dirs = []
+        for q, a in ones:
+            pt, _ = ctx.point_at_dist_from_end(q.pts, 12.0, from_end=a)
+            dirs.append(None if pt is None else math.atan2(pt[1] - ny0, pt[0] - nx0))
+        best = None
+        for i in range(len(ones)):
+            for j in range(i + 1, len(ones)):
+                if dirs[i] is None or dirs[j] is None:
+                    continue
+                ang = abs((dirs[i] - dirs[j] + math.pi) % (2 * math.pi) - math.pi)
+                if ang < math.radians(35) and (best is None or ang < best[0]):
+                    best = (ang, i, j)
+        if best is None:
+            continue
+        pair = [ones[best[1]], ones[best[2]]]
+        arr = sum(1 for _, a in pair if a)
+        style, upstream_at_node = ("chevron", True) if arr == 0 else (("chevron", False) if arr == 2 else ("hatch", True))
+        (A, ae), (B, be) = pair
+        if max(A.speed, B.speed) < 13.0 or n in done:
+            continue
+        done.add(n)
+        left, right, mids, gaps = [], [], [], []
+        for d in [i * 1.0 for i in range(1, 90)]:
+            pa, da = ctx.point_at_dist_from_end(A.pts, d, from_end=ae)
+            if pa is None:
+                break
+            # nearest point on B
+            best = None
+            for (bx_, by_), (cx_, cy_) in zip(B.pts, B.pts[1:]):
+                dx, dy = cx_ - bx_, cy_ - by_
+                L2 = dx * dx + dy * dy
+                t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((pa[0] - bx_) * dx + (pa[1] - by_) * dy) / L2))
+                q_ = (bx_ + t * dx, by_ + t * dy)
+                dd = math.dist(pa, q_)
+                if best is None or dd < best[0]:
+                    best = (dd, q_)
+            dist, pb = best
+            gap = dist - (A.width + B.width) / 2
+            if gap > 5.0:
+                break
+            if gap < 0.4:
+                continue
+            ux, uy = (pb[0] - pa[0]) / dist, (pb[1] - pa[1]) / dist
+            ea = (pa[0] + ux * A.width / 2, pa[1] + uy * A.width / 2)
+            eb = (pb[0] - ux * B.width / 2, pb[1] - uy * B.width / 2)
+            left.append(ea); right.append(eb)
+            mids.append(((ea[0] + eb[0]) / 2, (ea[1] + eb[1]) / 2)); gaps.append(gap)
+        if len(mids) < 8:
+            continue
+        z_of = A.zf
+        mk = lambda x, y, w: [round(x, 3), round(y, 3), round(z_of(x, y) + 0.005, 3), round(w, 2)]
+        ctx.groups["markings"].append(ctx.decal("markings", "tw_asphalt_main",
+                                                [mk(x, y, g + 0.8) for (x, y), g in zip(mids, gaps)], 13, 16))
+        paint_line(ctx, left, 0.15, None, z_of, W)
+        paint_line(ctx, right, 0.15, None, z_of, W)
+        if style == "hatch":                                # opposing traffic: diagonal hatching (TSRGD 1040)
+            from shapely.geometry import Polygon, LineString
+            wedge = Polygon(left + right[::-1])
+            if not wedge.is_valid:
+                wedge = wedge.buffer(0)
+            wedge = wedge.buffer(-0.2)
+            for k in range(2, len(mids) - 1, 3):
+                (mx, my), g = mids[k], gaps[k] + 2
+                dx, dy = mids[k + 1][0] - mids[k - 1][0], mids[k + 1][1] - mids[k - 1][1]
+                L = math.hypot(dx, dy) or 1.0
+                ux, uy = dx / L, dy / L
+                vx, vy = (ux - uy) / math.sqrt(2), (uy + ux) / math.sqrt(2)          # 45 degrees to the road
+                ln = LineString([(mx - vx * g, my - vy * g), (mx + vx * g, my + vy * g)]).intersection(wedge)
+                for gg in getattr(ln, "geoms", [ln]):
+                    if gg.geom_type == "LineString" and gg.length > 0.3:
+                        paint_line(ctx, list(gg.coords), 0.15, None, z_of, W, step=0.3)
+            st["split_hatch_areas"] += 1
+            continue
+        fast = max(A.speed, B.speed) >= 17.5
+        sp, sw = (9.0, 0.6) if fast else (6.0, 0.4)
+        k = 3
+        while k < len(mids) - 2:
+            # apex on the midline, arms back to the edges a little downstream of it
+            j = min(len(mids) - 1, k + max(1, int(gaps[k] * 0.7)))
+            if not upstream_at_node:
+                j = max(0, k - max(1, int(gaps[k] * 0.7)))
+            for edge in (left, right):
+                paint_line(ctx, [mids[k], edge[j]], sw, None, z_of, W, step=0.3)
+            k += int(sp)
+        st["chevron_areas"] += 1
+
+
+def carpark_bays(ctx, W):
+    """White bay lines (2.4 x 4.8 m) either side of every car-park aisle inside a surface car park."""
+    from shapely.geometry import Polygon, Point, box as sbox
+    from shapely import STRtree
+    polys = []
+    for r in ctx.parking or []:
+        if len(r) >= 4:
+            pg = Polygon(r)
+            if not pg.is_valid:
+                pg = pg.buffer(0)
+            if pg.area > 150:
+                polys.append(pg.buffer(-0.3))
+    if not polys:
+        return
+    tree = STRtree(polys)
+    zf = ctx.hs
+    for p in ctx.pieces:
+        if p.hw != "service" or p.tags.get("service") != "parking_aisle" or not p.drivable:
+            continue
+        rs = ctx.resample(p.pts, 0.5)
+        if len(rs) < 10:
+            continue
+        mid = rs[len(rs) // 2]
+        cand = [polys[i] for i in tree.query(Point(mid)) if polys[i].contains(Point(mid))]
+        if not cand:
+            continue
+        pg = cand[0]
+        ns = ctx.normals(rs)
+        L = ctx.polyline_len(rs)
+        acc, nxt = 0.0, 5.0
+        for k in range(1, len(rs)):
+            acc += math.dist(rs[k - 1], rs[k])
+            if acc < nxt or acc > L - 5.0:
+                continue
+            nxt = acc + 2.4
+            (x, y), (nx, ny) = rs[k], ns[k]
+            k0, k1 = max(k - 8, 0), min(k + 8, len(ns) - 1)          # +-4 m: no bays round tight aisle bends
+            if ns[k0][0] * ns[k1][0] + ns[k0][1] * ns[k1][1] < math.cos(math.radians(15)):
+                continue
+            for sgn in (1, -1):
+                a = (x + sgn * nx * (p.width / 2 + 0.1), y + sgn * ny * (p.width / 2 + 0.1))
+                b = (x + sgn * nx * (p.width / 2 + 4.8), y + sgn * ny * (p.width / 2 + 4.8))
+                if not (pg.contains(Point(a)) and pg.contains(Point(b))):
+                    continue
+                if ctx.carriage.inside(b[0], b[1], 0.2, exclude=p.idx) or ctx.mask_at(ctx.bld, *b):
+                    continue
+                paint_line(ctx, [a, b], 0.1, None, zf, W, step=0.5)
+                ctx.stats["carpark_bay_lines"] += 1
+
+
 def box_junction(ctx, bx, real_ends, mat):
     """Yellow box: kerb-to-kerb over the junction area (out to the mouths of every arm), yellow border plus a
     criss-cross lattice at 45 degrees to the main road, lines 1.5-2 m apart."""
@@ -1052,6 +1255,25 @@ def box_junction(ctx, bx, real_ends, mat):
     from shapely.geometry import LineString, Polygon, MultiPoint
     from shapely.ops import unary_union
     x, y = bx["x"], bx["y"]
+    if bx.get("polygon"):
+        # outline measured from a photo (level metres): boxes that cover only some lanes or run along the road
+        poly = Polygon(bx["polygon"])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        cx, cy = poly.centroid.x, poly.centroid.y
+        main, bd = None, 1e9
+        for q in ctx.pieces:
+            if not q.drivable or q.deck is not None:
+                continue
+            for qx, qy in q.pts:
+                d = (qx - cx) ** 2 + (qy - cy) ** 2
+                if d < bd:
+                    bd, main = d, q
+        if main is None:
+            ctx.stats["box_junctions_unmatched"] += 1
+            return
+        _box_paint(ctx, poly, main, cx, cy, mat)
+        return
     best = None
     for n, (px, py) in ctx.nodepos.items():
         if abs(px - x) > 35 or abs(py - y) > 35:
@@ -1087,6 +1309,11 @@ def box_junction(ctx, bx, real_ends, mat):
         return
     if poly.geom_type != "Polygon":
         poly = max(poly.geoms, key=lambda g: g.area)
+    _box_paint(ctx, poly, main, jx, jy, mat)
+
+
+def _box_paint(ctx, poly, main, jx, jy, mat):
+    from shapely.geometry import LineString
     inner = poly.buffer(-0.15)
     z_of = main.zf
     # border

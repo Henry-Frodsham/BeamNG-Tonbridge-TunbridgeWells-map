@@ -11,17 +11,19 @@
 
 ## Hand-curated data
 
-`data/box_junctions.json` — yellow box junctions confirmed by looking at Mapillary photos:
+All coordinates are level metres (BNG E − 558500, N − 142600); way ids are OpenStreetMap ids.
 
-```json
-[
- {"x": 667.0, "y": 4492.0, "label": "Tonbridge High St / London Rd / Shipbourne Rd", "source": "Mapillary photo review"},
- {"x": 268.0, "y": 3394.0, "label": "Tonbridge station, Quarry Hill Rd / Vale Rd", "source": "Mapillary photo review"}
-]
-```
+| File | What | Entry |
+|---|---|---|
+| `data/box_junctions.json` | yellow box junctions | `x`, `y` (junction), optional `polygon` (outline, for boxes that cover only some lanes or run along the road), `label`, `source` |
+| `data/hatched_centres.json` | hatched centre strips (TSRGD 1040) | `way`, `from_m`/`to_m` (metres along the OSM way), `width` |
+| `data/centreline_offsets.json` | OSM centrelines known to be off | `way`, `shift` (m, + = real centre lies left of the way direction) |
 
-Coordinates are level metres (BNG E − 558500, N − 142600). To add one: confirm it in a photo (`find_boxes.py` ranks
-candidates and saves photos in `cache3/box_photos/`), add an entry, rebuild, and mention the photo in the pull request.
+Add an entry only for something seen in a photo (Mapillary, or the aerial check with `sat_qa.py crop`), say where
+in `source`, rebuild, and mention it in the pull request. `find_boxes.py` ranks box candidates from Mapillary photos.
+OSM errors are better fixed upstream at openstreetmap.org too; `centreline_offsets.json` entries can then be removed.
+Outlines and extents measured on the Esri aerial photos are a small amount of hand-measured data; if the photo licence is
+a concern, re-measure them from Mapillary or a survey.
 
 ## Attribution in the map
 

@@ -1375,6 +1375,30 @@ def decal(parent, mat, nodes, prio, tex_len, extra=None):
     return o
 
 
+def hatched_centres():
+    """data/hatched_centres.json -> [{'way', 'pts' (level polyline of the OSM way between from_m and to_m), 'width'}]"""
+    fn = os.path.join(HERE, "data", "hatched_centres.json")
+    if not os.path.exists(fn):
+        return []
+    want = {e["way"]: e for e in json.load(open(fn))}
+    out = []
+    for w in load("highways"):
+        e = want.get(w["id"])
+        if not e:
+            continue
+        g = [(q["x"], q["y"]) for q in w.get("geometry") or [] if q]
+        rs = resample(g, 1.0)
+        acc, sub = 0.0, []
+        for k, q in enumerate(rs):
+            if k:
+                acc += math.dist(rs[k - 1], q)
+            if e["from_m"] <= acc <= e["to_m"]:
+                sub.append(q)
+        if len(sub) >= 2:
+            out.append({"way": w["id"], "pts": sub, "width": e.get("width", 1.5)})
+    return out
+
+
 def runs_where(pts, keep):
     out, cur = [], []
     for p, k in zip(pts, keep):
@@ -2525,14 +2549,30 @@ def main():
                     rw[k_] = ((a_[0] * a_[2] + wd_ * wgt) / (a_[2] + wgt), (a_[1] * a_[2] + sh_ * wgt) / (a_[2] + wgt), a_[2] + wgt)
                 else:
                     rw[k_] = (wd_, sh_, wgt)
+    # public corridor between the Land Registry parcels either side (corridor_widths.py): on town streets the LIDAR
+    # kerb is often lost under parked cars, which made terraced streets ~2-3 m too narrow (aerial audit 2026-12)
+    clj = os.path.join(HERE, "data", "centreline_offsets.json")
+    cl_off = {e["way"]: e["shift"] for e in json.load(open(clj))} if os.path.exists(clj) else {}
+    cwj = os.path.join(GRIDS, "corridor_widths.json")
+    corr = json.load(open(cwj)) if os.path.exists(cwj) else {}
     for p in pieces:
-        m_ = rw.get(str(p.way))
-        if not m_ or p.tags.get("width") or not p.drivable:
+        if p.tags.get("width") or not p.drivable:
             continue
-        wd_, sh_ = m_[0], m_[1] * p.way_sign
-        if 0.72 * p.width <= wd_ <= 1.45 * p.width:
+        m_ = rw.get(str(p.way))
+        wd_, sh_ = (m_[0], m_[1] * p.way_sign) if m_ else (None, 0.0)
+        if wd_ is not None and 0.72 * p.width <= wd_ <= 1.45 * p.width:
             p.width = wd_
             stats["widths_from_lidar"] += 1
+        if p.way in cl_off:                                   # hand-checked OSM centreline errors
+            sh_ = cl_off[p.way] * p.way_sign
+            stats["centrelines_hand_corrected"] += 1
+        c_ = corr.get(str(p.way))
+        if c_ and p.urban and p.rank <= 5 and not p.oneway and c_[2] >= 0.7 and 8.0 <= c_[0] <= 14.5:
+            cw_ = min(max(c_[0] - 2 * 2.0, 5.0), 10.5)          # minus a 2 m footway each side
+            if p.width < cw_ - 0.8:
+                p.width = cw_
+                sh_ = max(-1.5, min(1.5, c_[1] * p.way_sign))
+                stats["widths_from_parcels"] += 1
         if abs(sh_) > 0.2:
             L_ = polyline_len(p.pts)
             ns_ = normals(p.pts)
@@ -2565,13 +2605,15 @@ def main():
                 carriage.add(ax, ay, bx, by, p.width / 2, p.idx)
 
     # ---- landuse + water polygons
-    lu_items, parks, hedged_edges, water_polys = [], [], {}, []
+    lu_items, parks, hedged_edges, water_polys, parking_rings = [], [], {}, [], []
     for el in load("landuse"):
         t = el.get("tags", {})
         val = next((m for (k, v), m in LANDUSE.items() if t.get(k) == v), None)
         for ring in outer_rings(el):
             if not any(inb(x, y) for x, y in ring):
                 continue
+            if t.get("amenity") == "parking" and t.get("parking") not in ("multi-storey", "underground", "rooftop")                     and t.get("access") not in ("no",):
+                parking_rings.append(ring)
             if val is not None:
                 lu_items.append((abs(signed_area(ring)), ring, val))
             if any(t.get(k) == v for k, v in PARKISH):
@@ -3340,16 +3382,38 @@ def main():
         if p.mat == "tw_dirt_road" or p.hw in ("service", "track", "pedestrian"):
             continue
         rs = resample(p.pts, 3.0)
-        if p.rank >= 6 and not p.urban:
+        if p.rank >= 6 and (not p.urban or p.speed >= 17.5):      # 40 mph+ roads have edge lines in town too
             for sgn in (1, -1):
                 ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
                 keep = [not carriage.inside(x, y, 0.1, exclude=p.idx) for x, y in ln]
                 for run in runs_where(ln, keep):
                     groups["markings"].append(decal("markings", "tw_line_white", [mk(x, y, 0.12) for x, y in run], 20, 8))
         elif p.urban and p.rank >= 2 and not p.roundabout and (p.centre < 1300 or (p.rank >= 5 and p.centre < 2200)):
+            # Double yellow lines. OSM parking tags win; otherwise only main roads (secondary and up) in the town
+            # centre get them along their whole length, and side streets only across the 10 m junction mouths -
+            # the old "every central street" guess painted yellows where people park (aerial audit 2026-12).
+            Lp = polyline_len(rs)
+            junc = [len([1 for q, _ in ends_at.get(n, ()) if q.drivable]) >= 3 for n in (p.nids[0], p.nids[-1])]
             for sgn in (1, -1):
+                side = ("left" if sgn == 1 else "right") if p.way_sign == 1 else ("right" if sgn == 1 else "left")
+                tag = p.tags.get(f"parking:{side}") or p.tags.get("parking:both")
+                rest = p.tags.get(f"parking:{side}:restriction") or p.tags.get("parking:both:restriction")
+                if rest in ("no_parking", "no_stopping", "no_standing") or tag == "no":
+                    span = [(0.0, Lp)]
+                elif tag in ("lane", "street_side", "on_kerb", "half_on_kerb", "shoulder"):
+                    span = []
+                elif p.rank >= 6 and p.centre < 1300:
+                    span = [(0.0, Lp)]
+                else:
+                    span = ([(0.0, min(10.0, Lp))] if junc[0] else []) + ([(max(Lp - 10.0, 0.0), Lp)] if junc[1] else [])
+                if not span:
+                    continue
                 ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
-                keep = [not carriage.inside(x, y, 0.4, exclude=p.idx) for x, y in ln]
+                acc = [0.0]
+                for a_, b_ in zip(ln, ln[1:]):
+                    acc.append(acc[-1] + math.dist(a_, b_))
+                keep = [not carriage.inside(x, y, 0.4, exclude=p.idx) and any(s0 <= d <= s1 for s0, s1 in span)
+                        for (x, y), d in zip(ln, acc)]
                 for run in runs_where(ln, keep):
                     if polyline_len(run) >= 4:
                         groups["markings"].append(decal("markings", "tw_line_yellow_double",
@@ -3374,6 +3438,7 @@ def main():
         node_piece=node_piece, mly=mly, mref=mref, carriage=carriage, stats=stats, sig_junctions=sig_junctions,
         bld=bld_mask, mask_at=mask_at, sign_log=sign_log,
         boxes=json.load(open(os.path.join(HERE, "data", "box_junctions.json"))) if os.path.exists(os.path.join(HERE, "data", "box_junctions.json")) else [],
+        hatched=hatched_centres(), parking=parking_rings,
         resample=resample, normals=normals, offset_line=offset_line, polyline_len=polyline_len, inb=inb,
         point_at_dist_from_end=point_at_dist_from_end, hs=hs,
         urban=lambda x, y: density_at(density, x, y) > 0.04,

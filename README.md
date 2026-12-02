@@ -59,6 +59,7 @@ python fetch_mapillary_detail.py --objects  # street furniture
 # 5. LIDAR road widths (one-off preprocessing)
 python road_widths.py
 RW_PROD=lz RW_PCT=25 RW_OUT=rw_lz25.json python road_widths.py
+python corridor_widths.py                   # needs the INSPIRE parcels (step 3)
 
 # 6. Build the level (about 10 minutes for the whole map)
 python build3.py tunbridge_wells.zip
