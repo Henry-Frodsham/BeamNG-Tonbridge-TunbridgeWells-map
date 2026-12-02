@@ -131,6 +131,11 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
 - `python render_top.py X Y HALF out.png` — top-down render (roads, paint, signs with facing arrows, buildings,
   fences/hedges). Look at it before claiming a visual fix.
 - For data questions, look at actual Mapillary photos (images API, `thumb_1024_url`) rather than guessing.
+- Aerial check: `python sat_fetch.py` (Esri World Imagery, 0.3 m, BNG, ~0.6 GB into `cache3/sat/`, ~25 min), then
+  `python sat_qa.py index && python sat_qa.py scan && python sat_qa.py hotspots`, and
+  `python sat_qa.py crop X Y HALF out.png` to look at a spot with the map drawn over the photo.
+  `python nearest_way.py X Y [R]` prints the OSM ways (and tags) near a level point. The automatic flags are noisy;
+  confirm by eye. Imagery is analysis-only — never trace or copy it into the map.
 
 ## Performance budget (last full build)
 
@@ -140,7 +145,17 @@ cut if performance drops: hedge tufts, road-wear decals, property-boundary hedge
 
 ## Known gaps / ideas
 
-- Box junctions in Tunbridge Wells: no photo evidence yet (coverage thin).
+- Aerial audit of v9 (2026-12-02, branch feature/satellite-qa) found, confirmed by eye:
+  - missing box junction: A26 London Rd / Church Rd crossroads, TW Common (-350,-3150);
+  - Tonbridge High St box (662,4485) is really one lane wide and ~30 m long (y 4477-4506), not a full-width square;
+  - streets with on-street parking are drawn too narrow (map 5.8-6.75 m vs ~8-10 m kerb to kerb) and sometimes
+    shifted: LIDAR kerb finder appears to lock onto parked-car lines (Stephen's Rd 26377044, Holmewood Rd 37681166
+    shift -1.78 m); default residential width 5.8 m is also too narrow for urban terraces;
+  - missing hatched centre strips (A26 London Rd Southborough -727,1448; A2014 Pembury Rd Tonbridge 390,3068),
+    missing chevrons at merges/splits (A21 slip 2662,-745; A26 Quarry Hill Rd -88,2568), no parking bays anywhere;
+  - double yellows from the urban heuristic (build3 `p.centre < 1300` branch) on streets with parking
+    (Molyneux Park Rd); centre lines on 20 mph tertiary streets that have none (Camden Rd 357,-2674);
+  - to check: A21 ~2 m off at (1754,1921); A228 Pembury Northern Bypass lanes/edge lines (3714,-486).
 - Yellow lines (parking restrictions) are still a town-centre heuristic — no open data.
 - ~3,100 Mapillary signs are unclassified and not rendered; direction signs are not rendered.
 - Ideas not yet done: parked cars, night lighting, land-use ground cover, LOD for distant buildings/boundaries.
