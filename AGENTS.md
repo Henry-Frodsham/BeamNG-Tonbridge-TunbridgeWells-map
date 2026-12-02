@@ -35,6 +35,7 @@ in the same pull request.
 | `fetch_mapillary.py` | Mapillary map features (all classes, positions) -> `cache3/mapillary.json` |
 | `fetch_mapillary_detail.py [--objects]` | signs/markings (or street furniture) **with the camera poses of every image** -> `cache3/mapillary_detail.json` / `mapillary_objects.json` |
 | `road_widths.py` | LIDAR kerb-to-kerb width + centreline offset per OSM way -> `cache3/road_widths.json` (DTM) and `rw_lz25.json` (LZ 25th percentile) |
+| `corridor_widths.py` | public corridor width between Land Registry parcels per OSM way -> `cache3/corridor_widths.json` (town-street widths where LIDAR loses the kerb) |
 | `find_boxes.py` | ranks junctions by yellow-pixel lattice in Mapillary photos -> `cache3/box_candidates.json` (a human/agent must look at the photos; confirmed boxes go in `data/box_junctions.json`) |
 | `uk_signs.py` | pure geometry: stroke font, UK sign faces (TSRGD shapes), carriageway glyphs (arrows, give-way triangle, roundels, hump triangles) |
 | `uk_road.py` | markings + signs + speed limits + traffic calming + Mapillary denoising (`refine_mapillary`) + yellow boxes |
@@ -145,17 +146,19 @@ cut if performance drops: hedge tufts, road-wear decals, property-boundary hedge
 
 ## Known gaps / ideas
 
-- Aerial audit of v9 (2026-12-02, branch feature/satellite-qa) found, confirmed by eye:
-  - missing box junction: A26 London Rd / Church Rd crossroads, TW Common (-350,-3150);
-  - Tonbridge High St box (662,4485) is really one lane wide and ~30 m long (y 4477-4506), not a full-width square;
-  - streets with on-street parking are drawn too narrow (map 5.8-6.75 m vs ~8-10 m kerb to kerb) and sometimes
-    shifted: LIDAR kerb finder appears to lock onto parked-car lines (Stephen's Rd 26377044, Holmewood Rd 37681166
-    shift -1.78 m); default residential width 5.8 m is also too narrow for urban terraces;
-  - missing hatched centre strips (A26 London Rd Southborough -727,1448; A2014 Pembury Rd Tonbridge 390,3068),
-    missing chevrons at merges/splits (A21 slip 2662,-745; A26 Quarry Hill Rd -88,2568), no parking bays anywhere;
-  - double yellows from the urban heuristic (build3 `p.centre < 1300` branch) on streets with parking
-    (Molyneux Park Rd); centre lines on 20 mph tertiary streets that have none (Camden Rd 357,-2674);
-  - to check: A21 ~2 m off at (1754,1921); A228 Pembury Northern Bypass lanes/edge lines (3714,-486).
+- Aerial audit of v9 (2026-12-02) findings were fixed on branch fix/aerial-audit (v10):
+  boxes from measured outlines (`polygon` in `data/box_junctions.json`); widths of town streets from the Land
+  Registry corridor (`corridor_widths.py`, corridor minus 2 x 2 m footway, only urban two-way tertiary-and-below, corridor
+  8-14.5 m, and only when wider than the LIDAR/default width); hatched centres from `data/hatched_centres.json`;
+  chevrons auto-generated where a one-way splits/merges (>= 30 mph); bay lines along every aisle in surface car parks;
+  double yellows now OSM `parking:*` tags first, then full length only on secondary+ roads in the centre, else only the
+  10 m junction mouths; no default centre line in 20 mph zones / `lane_markings=no`; edge lines also on urban 40 mph+
+  A/B roads; hand-checked OSM centreline errors in `data/centreline_offsets.json` (A21 near Tonbridge +3.5 m).
+- Still open from the audit: A228 Pembury Northern Bypass is a 2+1 road (overtaking lane switches sides) but OSM only
+  says lanes=3 - needs `lanes:forward/backward` per section (in OSM) before the map can lay it out; on-street parking
+  bays (no open data: OSM has < 20 parking-tagged ways here).
+- LIDAR (EA composite LZ) does NOT show parked cars, and the DTM smooths kerbs away under them, so neither can say
+  where people park; the Land Registry corridor is the usable width signal on terraced streets.
 - Yellow lines (parking restrictions) are still a town-centre heuristic — no open data.
 - ~3,100 Mapillary signs are unclassified and not rendered; direction signs are not rendered.
 - Ideas not yet done: parked cars, night lighting, land-use ground cover, LOD for distant buildings/boundaries.
