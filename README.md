@@ -79,6 +79,8 @@ ranks candidate junctions). See `docs/DATA_SOURCES.md`.
 | `bumps.py` | road surface roughness (kinks per 3 m) on the last build |
 | `signs_qa.py` | sign posts standing on a carriageway |
 | `render_top.py X Y HALF out.png` | top-down render of an area (roads, markings, signs with facing arrows, buildings, fences) |
+| `sat_fetch.py`, `sat_qa.py` | compare the build with aerial photos (analysis only): ranked hotspots, and `crop` to draw the map over the photo |
+| `nearest_way.py X Y` | OpenStreetMap roads and tags near a map point |
 
 ## Data sources and attribution
 
