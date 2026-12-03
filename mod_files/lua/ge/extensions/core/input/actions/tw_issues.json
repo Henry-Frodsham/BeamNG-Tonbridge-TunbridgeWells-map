@@ -1,0 +1,3 @@
+{
+"tw_reportIssue" :{"cat":"general", "order": 90, "ctx": "tlua", "onDown" :"extensions.load('tw_issues'); tw_issues.toggle()", "title": "Report a map issue (Tunbridge Wells)", "desc": "Pause, mark where you are and type what is wrong with the map. Saved to tw_issues/issues.json in the user folder." }
+}

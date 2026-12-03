@@ -1,0 +1,15 @@
+{
+  "devicetype":"keyboard",
+  "displayName":"Keyboard",
+  "guid":"{6F1D2B61-D5A0-11CF-BFC7-444553540000}",
+  "imagePack":"keyboard",
+  "name":"Keyboard",
+  "bindings":[
+    {"control":"f1", "action":"tw_reportIssue"}
+  ],
+  "removed":[
+    {"control":"f1", "action":"toggle_help"}
+  ],
+  "version":1,
+  "vidpid":"6F1D2B61"
+}

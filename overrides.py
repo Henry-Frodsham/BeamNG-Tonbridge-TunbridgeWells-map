@@ -96,3 +96,47 @@ def node_moves():
 def way_widths():
     """{osm way id: kerb-to-kerb width}."""
     return {int(e["way"]): float(e["width"]) for e in load()["widths"]}
+
+
+def beamng_user_dir():
+    return os.environ.get("BEAMNG_USER") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "BeamNG", "BeamNG.drive",
+                                                         "current")
+
+
+def import_ingame_issues():
+    """Issues reported in game with F1 (mod_files/lua/ge/extensions/tw/issues.lua -> <user>/tw_issues/issues.json)
+    become notes in data/overrides.json (id "ig_<id>", with the screenshot path). Returns how many were new."""
+    src = os.path.join(beamng_user_dir(), "tw_issues", "issues.json")
+    if not os.path.exists(src):
+        return 0
+    try:
+        issues = json.load(open(src, encoding="utf-8"))
+    except ValueError:
+        return 0
+    d = json.load(open(PATH, encoding="utf-8")) if os.path.exists(PATH) else {}
+    notes = d.setdefault("notes", [])
+    have = {n.get("id") for n in notes}
+    new = 0
+    for it in issues if isinstance(issues, list) else []:
+        nid = "ig_" + str(it.get("id"))
+        if nid in have or it.get("level") not in (None, "", "tunbridge_wells"):
+            continue
+        notes.append({"id": nid, "x": it["x"], "y": it["y"], "text": it.get("text") or "(no description)",
+                      "done": False, "source": "in game (F1)", "time": it.get("time"), "heading": it.get("heading"),
+                      "speed_kmh": it.get("speedKmh"), "shot": it.get("screenshot")})
+        new += 1
+    if new:
+        tmp = PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+            f.write("\n")
+        os.replace(tmp, PATH)
+        global _data
+        _data = None
+    return new
+
+
+if __name__ == "__main__":
+    import sys
+    if "--import-issues" in sys.argv:
+        print(f"{import_ingame_issues()} new in-game issue(s) added to {PATH}")

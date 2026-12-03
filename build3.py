@@ -4117,6 +4117,12 @@ def main():
             for fn in files:
                 full = os.path.join(root, fn)
                 z.write(full, os.path.relpath(full, BUILD).replace("\\", "/"))
+        # hand-written mod files (in-game F1 issue reporter: lua extension, input action, keyboard binding)
+        mf = os.path.join(HERE, "mod_files")
+        for root, _, files in os.walk(mf):
+            for fn in files:
+                full = os.path.join(root, fn)
+                z.write(full, os.path.relpath(full, mf).replace("\\", "/"))
     os.replace(tmp, OUT_ZIP)
     print(f"done in {time.time()-t0:.0f}s -> {OUT_ZIP} ({os.path.getsize(OUT_ZIP)/1e6:.1f} MB)")
 

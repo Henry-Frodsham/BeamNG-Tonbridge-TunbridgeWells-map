@@ -26,6 +26,17 @@ Open http://127.0.0.1:8765. It needs one full build first (for `cache3/review/`)
 - Your own fixes: red dashed = erased areas, purple = paint you drew, green = signs you placed, orange = road points
   you moved (dashed line from where it was), blue = notes.
 
+## Reporting issues while you drive (F1)
+
+Press **F1** in game (the map mod rebinds it; the game's help screen is still in the main menu). The game pauses,
+takes a screenshot and opens a small box: type what is wrong and press **Enter** to save, or **Esc** to cancel. While
+the box is open your keys only type text; they don't drive the car or open menus.
+
+Each report records where your car was, which way it faced, how fast it was going and the screenshot, in
+`%LOCALAPPDATA%\BeamNG\BeamNG.drive\current\tw_issues\`. The review tool picks them up automatically: they show as
+blue notes at the spot, with the screenshot when you click them. (`python overrides.py --import-issues` does the
+same without the tool.) The next agent session works through open notes.
+
 ## Fixing things
 
 | Tool | Use it for | How |

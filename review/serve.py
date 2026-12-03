@@ -75,7 +75,15 @@ class H(BaseHTTPRequestHandler):
         if m:
             fn = os.path.join(REV, f"t_{m[1]}_{m[2]}.json")
             return self.send(200, open(fn, "rb").read()) if os.path.exists(fn) else self.send(200, b"{}")
+        m = re.fullmatch(r"/shot/([\w./-]+)", p)
+        if m and ".." not in m[1]:
+            base = os.path.join(OV.beamng_user_dir(), m[1])
+            for ext in (".png", ".jpg"):
+                if os.path.exists(base + ext):
+                    return self.send(200, open(base + ext, "rb").read(), "image/png" if ext == ".png" else "image/jpeg")
+            return self.send(404, "")
         if p == "/api/overrides":
+            OV.import_ingame_issues()                 # F1 reports from the game become notes
             d = json.load(open(OV.PATH, encoding="utf-8")) if os.path.exists(OV.PATH) else {}
             for k in ("erase", "paint", "signs", "notes", "reviewed", "nodes", "widths"):
                 d.setdefault(k, [])

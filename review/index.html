@@ -290,6 +290,7 @@ function select(kind, r, ll) {
     h += `<div class="row">` + btn("Delete this fix", () => { OVD[k] = OVD[k].filter(e => e !== r); save(); box.innerHTML = "<h2>Selected</h2>"; });
     if (k === "notes") h += btn(r.done ? "Reopen" : "Mark done", () => { r.done = !r.done; save(); });
     h += `</div>`;
+    if (k === "notes" && r.shot) h += `<div class="muted">in-game screenshot (F1)</div><a href="/shot/${r.shot}" target="_blank"><img src="/shot/${r.shot}" style="width:100%;border-radius:6px"></a>`;
   }
   h += `<div class="muted">at ${cx}, ${cy}</div>`;
   box.innerHTML = h;
