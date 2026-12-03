@@ -23,7 +23,8 @@ Open http://127.0.0.1:8765. It needs one full build first (for `cache3/review/`)
 - **Red dots with a tick** = signs; the tick points the way the sign face looks.
 - Optional layers: **road widths** (yellow band = the modelled kerb-to-kerb width, so you can see a road that is too
   narrow or off-centre) and **parked cars** (the parking spots the game will fill).
-- Your own fixes: red dashed = erased areas, purple = paint you drew, green = signs you placed, blue = notes.
+- Your own fixes: red dashed = erased areas, purple = paint you drew, green = signs you placed, orange = road points
+  you moved (dashed line from where it was), blue = notes.
 
 ## Fixing things
 
@@ -33,7 +34,9 @@ Open http://127.0.0.1:8765. It needs one full build first (for `cache3/review/`)
 | Erase area | wrong paint, signs or parked cars in an area | pick paint / signs / parked cars / everything, click round the area, Enter (or double-click) to finish |
 | Draw paint | paint that is missing or in the wrong place | pick the marking type (centre, hazard, lane, give way, stop, double yellow ...), click along the real line, Enter |
 | Place sign | a missing sign | pick the sign, click where the post is, then click a second point in the direction the face looks (towards the drivers who read it) |
-| Note | anything the tools can't fix (road too narrow, wrong junction shape, wrong speed limit) | click, type what is wrong. The next agent session works through open notes |
+| Move road point | a road or junction in the wrong place or the wrong shape | zoom in until the white OSM points show, click one, then click where the centre of the road really is in the photo. Points where roads meet (junctions) keep every road joined, so you can reshape a junction by moving its point and the points next to it |
+| Set width (Select a road) | a road that is too wide or too narrow | tick "road widths", click the band, "Set kerb-to-kerb width...". It applies to the whole OSM way. **Red** bands are widths the build only guessed from the road type, so start with those; yellow ones were measured (LIDAR or Land Registry), green ones are yours |
+| Note | anything the tools can't fix (wrong speed limit, missing road) | click, type what is wrong. The next agent session works through open notes |
 
 Everything saves automatically to `data/overrides.json`. **Rebuild** to see it in game. A fix that replaces something
 is usually an erase plus a drawn line: erase the generated mark first, then draw the correct one. Your drawn paint is

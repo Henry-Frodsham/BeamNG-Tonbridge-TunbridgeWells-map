@@ -61,13 +61,44 @@ def build_paths(c):
         geoms.append((pts, w))
         if t.get("bridge") not in (None, "no"):
             d = c.make_deck(pts)
+            if d is None and getattr(c, "under", None) is not None and c.polyline_len(pts) >= 8:
+                # LIDAR missed it (a slim span over a dual carriageway): if it crosses a road it is still a bridge
+                rs0 = c.resample(pts, 2.0)
+                if len(rs0) >= 4 and any(c.under.need_over(x, y, c.hs(x, y) + 3.0, b[0] - a[0], b[1] - a[1], w / 2)
+                                         for (x, y), a, b in zip(rs0[1:-1], rs0, rs0[2:])):
+                    d = (rs0, [c.hs(x, y) for x, y in rs0])
+                    st["footbridges_lidar_missed"] += 1
             if d is not None:
                 rs, dk = c.pin_ends(d, c.hs(*d[0][0]), c.hs(*d[0][-1]))
                 zl = [float(z) for z in dk]
-                c.strip_mesh(c.deck_tiles, rs, zl, -w / 2, w / 2, 0.0, "tw_deck", "tw_concrete", skirt=0.6, top_scale=2.0)
-                for sgn in (1, -1):                     # railings
-                    c.strip_mesh(c.tiles, rs, zl, sgn * (w / 2 - 0.03), sgn * (w / 2 + 0.03), 1.15, "tw_rail", "tw_rail",
-                                 skirt=0.0, top_scale=1.0, caps=False)
+                if getattr(c, "under", None) is not None:
+                    import structures
+                    # 5.1 m under it wherever it crosses a road (ends pinned to the ground made it sag over lanes)
+                    zl, lift = structures.raise_for_headroom(rs, zl, w / 2, 0.6, c.under, ramp=3.0)
+                    if lift:
+                        st["footbridges_raised_for_headroom"] += 1
+                    # a footway mapped alongside a road bridge is that bridge's pavement: don't hang it over the lane
+                    drop = structures.alongside_mask(rs, zl, w / 2, c.under)
+                    if any(drop):
+                        st["footbridge_samples_dropped_over_road"] += sum(drop)
+                else:
+                    drop = [False] * len(rs)
+                runs, cur = [], []
+                for k in range(len(rs)):
+                    if drop[k]:
+                        if len(cur) >= 2:
+                            runs.append(cur)
+                        cur = []
+                    else:
+                        cur.append(k)
+                if len(cur) >= 2:
+                    runs.append(cur)
+                for r in runs:
+                    rr, zz = [rs[k] for k in r], [zl[k] for k in r]
+                    c.strip_mesh(c.deck_tiles, rr, zz, -w / 2, w / 2, 0.0, "tw_deck", "tw_concrete", skirt=0.6, top_scale=2.0)
+                    for sgn in (1, -1):                     # railings
+                        c.strip_mesh(c.tiles, rr, zz, sgn * (w / 2 - 0.03), sgn * (w / 2 + 0.03), 1.15, "tw_rail",
+                                     "tw_rail", skirt=0.0, top_scale=1.0, caps=False)
                 st["footbridges"] += 1
                 continue
         if h == "steps":

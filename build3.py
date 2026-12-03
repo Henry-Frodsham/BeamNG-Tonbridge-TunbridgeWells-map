@@ -21,7 +21,9 @@ import streetscape
 import furniture
 import parking_sites
 import inference
+import structures
 import uk_signs
+import overrides
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GRIDS = os.path.join(HERE, "cache3")
@@ -117,6 +119,17 @@ def load(name):
         Y = N - N0 + SHIFT[1]
         for r, x, y in zip(refs, X.tolist(), Y.tolist()):
             r["x"], r["y"] = x, y
+    # hand-moved OSM nodes (review tool -> data/overrides.json): way geometry and the node elements themselves
+    mv = overrides.node_moves()
+    if mv:
+        for el in els:
+            if el.get("type") == "node" and el.get("id") in mv:
+                el["x"], el["y"] = mv[el["id"]]
+            nds, geo = el.get("nodes"), el.get("geometry")
+            if nds and geo and len(nds) == len(geo):
+                for nid, g in zip(nds, geo):
+                    if g and nid in mv:
+                        g["x"], g["y"] = mv[nid]
     _LOADED[name] = els
     return els
 
@@ -1101,7 +1114,7 @@ def build_pieces(density):
 SIG_HEAD = "/art/shapes/objects/trafficlight_city1.dae"     # vanilla 3-aspect head, lamps driven by instanceColor
 
 
-def build_signals(pieces, ends_at, pt_tags, tiles, stats):
+def build_signals(pieces, ends_at, pt_tags, tiles, stats, mly=None):
     """OSM traffic signals -> BeamNG signals.json (what the AI obeys) + signal heads, poles and stop lines.
 
     UK mapping practice is one highway=traffic_signals node per stop line with traffic_signals:direction; junction
@@ -1136,7 +1149,9 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats):
             continue
         if t.get("crossing") == "traffic_signals" or t.get("crossing_ref") in ("pelican", "puffin", "toucan", "pegasus"):
             x, y = node_xy(nid)
-            if inb(x, y) and all(math.hypot(x - a, y - b) > 30 for a, b in src_xy):
+            # Mapillary drove past: were there lights?
+            if inb(x, y) and all(math.hypot(x - a, y - b) > 30 for a, b in src_xy) and \
+                    inference.signal_crossing_ok(x, y, mly or [], defaultdict(int)):
                 src[nid] = dict(t, _crossing="1")
 
     def travel_dir(p, i, sgn):
@@ -1407,7 +1422,7 @@ def dump_review(pieces):
     for fn in os.listdir(out):
         if fn.startswith("t_"):
             os.remove(os.path.join(out, fn))
-    tiles_ = defaultdict(lambda: {"paint": [], "glyph": [], "sign": [], "road": []})
+    tiles_ = defaultdict(lambda: {"paint": [], "glyph": [], "sign": [], "road": [], "nodes": []})
 
     def key(x, y):
         return f"{int(math.floor(x / 500))}_{int(math.floor(y / 500))}"
@@ -1427,8 +1442,17 @@ def dump_review(pieces):
         rec = {"pts": [(round(x, 1), round(y, 1)) for x, y in p.pts], "w": round(p.width, 2), "hw": p.hw,
                "name": t.get("name") or t.get("ref") or "", "mph": getattr(p, "mph", None),
                "oneway": bool(p.oneway), "lanes": getattr(p, "lf", None), "osm": getattr(p, "way", None),
-               "urban": bool(getattr(p, "urban", False))}
+               "urban": bool(getattr(p, "urban", False)),
+               "wsrc": getattr(p, "wsrc", None) or ("tag" if p.tags.get("width") else "guess")}
         tiles_[key(*p.pts[len(p.pts) // 2])]["road"].append(rec)
+    seen_n = set()
+    for p in pieces:                                       # OSM road nodes, for the review tool's "Move road point"
+        if not p.drivable:
+            continue
+        for nid, (x, y) in zip(p.nids, p.pts):
+            if nid is not None and nid > 0 and nid not in seen_n:
+                seen_n.add(nid)
+                tiles_[key(x, y)]["nodes"].append([nid, round(x, 2), round(y, 2)])
     for k, v in tiles_.items():
         json.dump(v, open(os.path.join(out, f"t_{k}.json"), "w"), separators=(",", ":"))
     print(f"  review data: {len(tiles_)} tiles, {len(R['paint'])} paint, {len(R['glyph'])} glyphs, "
@@ -2615,6 +2639,7 @@ def main():
     cl_off = {e["way"]: e["shift"] for e in json.load(open(clj))} if os.path.exists(clj) else {}
     cwj = os.path.join(GRIDS, "corridor_widths.json")
     corr = json.load(open(cwj)) if os.path.exists(cwj) else {}
+    hand_moved = set(overrides.node_moves())
     for p in pieces:
         if p.tags.get("width") or not p.drivable:
             continue
@@ -2622,6 +2647,7 @@ def main():
         wd_, sh_ = (m_[0], m_[1] * p.way_sign) if m_ else (None, 0.0)
         if wd_ is not None and 0.72 * p.width <= wd_ <= 1.45 * p.width:
             p.width = wd_
+            p.wsrc = "lidar"
             stats["widths_from_lidar"] += 1
         if p.way in cl_off:                                   # hand-checked OSM centreline errors
             sh_ = cl_off[p.way] * p.way_sign
@@ -2631,9 +2657,10 @@ def main():
             cw_ = min(max(c_[0] - 2 * 2.0, 5.0), 10.5)          # minus a 2 m footway each side
             if p.width < cw_ - 0.8:
                 p.width = cw_
+                p.wsrc = "parcels"
                 sh_ = max(-1.5, min(1.5, c_[1] * p.way_sign))
                 stats["widths_from_parcels"] += 1
-        if abs(sh_) > 0.2:
+        if abs(sh_) > 0.2 and not hand_moved.intersection(p.nids):     # a hand-reshaped road stays where it was put
             L_ = polyline_len(p.pts)
             ns_ = normals(p.pts)
             acc_, new_ = 0.0, []
@@ -2644,6 +2671,12 @@ def main():
                 new_.append((q_[0] + n_[0] * sh_ * f_, q_[1] + n_[1] * sh_ * f_))
             p.pts = new_
             stats["centrelines_corrected"] += 1
+    ww = overrides.way_widths()                                # hand-set widths (review tool) beat every measurement
+    for p in pieces:
+        if p.drivable and p.way in ww:
+            p.width = ww[p.way]
+            p.wsrc = "hand"
+            stats["widths_hand_set"] += 1
     mly = uk_road.load_mapillary(os.path.join(GRIDS, "mapillary.json"), proj, inb)
     print(f"  {len(mly)} Mapillary features (signs / markings seen in street-level imagery)")
     mref = uk_road.refine_mapillary(os.path.join(GRIDS, "mapillary_detail.json"), mly, pieces, proj, inb, stats)
@@ -3282,6 +3315,30 @@ def main():
         else:
             p.zf = hs
     rails = [(pts, finish_deck(d) if d else None) for pts, d in rails]
+    # headroom under every deck, and what stands on a deck (structures.py)
+    sidx = SegIndex()
+    for p in pieces:
+        if p.hw != "pedestrian":
+            for (ax, ay), (bx, by) in zip(p.pts, p.pts[1:]):
+                sidx.add(ax, ay, bx, by, p.width / 2, p.idx)
+    under = structures.Under(sidx, pieces)
+    for p in pieces:
+        if p.deck is not None:
+            rs_, dk_ = p.deck
+            pave = p.pw if (p.pave_l or p.pave_r) else 0.0
+            dk2, lift = structures.raise_for_headroom(rs_, dk_, p.width / 2 + pave + 0.35, 0.25, under, own=p.idx,
+                                                      ramp=12.0, keep_ends=True)
+            if lift:
+                p.deck = (rs_, np.array(dk2))
+                p.zf = deck_fn(p.deck)
+                stats["deck_headroom_raised_road"] += 1
+    for i_, (pts, d) in enumerate(rails):
+        if d is not None:
+            dk2, lift = structures.raise_for_headroom(d[0], d[1], 2.3, 0.25, under, ramp=25.0, keep_ends=True)
+            if lift:
+                rails[i_] = (pts, (d[0], np.array(dk2)))
+                stats["deck_headroom_raised_rail"] += 1
+                print(f"  rail bridge at {d[0][len(d[0]) // 2][0]:.0f},{d[0][len(d[0]) // 2][1]:.0f} raised {lift:.1f} m for headroom")
 
     def deck_skirt(rs, zl, half, default):
         """Deck slab depth per point: never hang lower than 2.9 m above whatever is underneath (low railway bridges
@@ -3289,7 +3346,8 @@ def main():
         out = []
         for (x, y), (nx, ny), z in zip(rs, normals(rs), zl):
             g = min(hs(x + nx * o, y + ny * o) for o in (-half, 0.0, half))
-            out.append(float(min(max(z - g - 2.9, 0.25), default)))
+            need = under.need_over(x, y, z, ny, -nx, half)          # over a road: the full 5.1 m (structures.py)
+            out.append(float(min(max(z - g - 2.9, 0.25), default, max(z - need, 0.25) if need else default)))
         return out
 
     # ---- layer map + masks
@@ -3441,8 +3499,12 @@ def main():
             strip_mesh(deck_tiles, rs_, zl, -hw_ - 0.35, hw_ + 0.35, 0.0, "tw_deck", "tw_concrete",
                        skirt=deck_skirt(rs_, zl, hw_, 1.1), top_scale=3.0)
             for sgn in (1, -1):
-                strip_mesh(tiles, rs_, zl, sgn * (hw_ + 0.05), sgn * (hw_ + 0.35), 1.05, "tw_concrete", "tw_concrete",
-                           skirt=0.0, top_scale=1.0)
+                # no parapet across another road at deck level (slip roads merging on the bridge)
+                runs_, cut_ = structures.parapet_runs(rs_, zl, sgn * (hw_ + 0.2), under, p.idx, offset_line)
+                stats["parapet_samples_cut_for_merging_roads"] += cut_
+                for prs, pzl in runs_:
+                    strip_mesh(tiles, prs, pzl, sgn * (hw_ + 0.05), sgn * (hw_ + 0.35), 1.05, "tw_concrete",
+                               "tw_concrete", skirt=0.0, top_scale=1.0)
         else:
             nodes = [mk(x, y, p.width) for x, y in p.pts]
         groups["roads_" + p.hw].append(decal("roads_" + p.hw, p.mat, nodes, p.prio,
@@ -3489,7 +3551,7 @@ def main():
     inference.yellow_lines(yellow_items, pieces, carriage, polyline_len, _paint_yellow, stats)
     # ---- traffic signals (before give-way lines: signalised junctions get stop lines instead)
     print("roads: traffic signals...")
-    sig_json, sig_statics, sig_marks, sig_junctions = build_signals(pieces, ends_at, pt_tags, tiles, stats)
+    sig_json, sig_statics, sig_marks, sig_junctions = build_signals(pieces, ends_at, pt_tags, tiles, stats, mly)
     groups["markings"].extend(sig_marks)
     print(f"  {stats['signal_approaches']} signalled approaches at {stats['signal_junctions']} junctions + "
           f"{stats['signal_crossings_standalone']} crossings, {stats['signal_heads']} heads")
@@ -3732,7 +3794,7 @@ def main():
                         make_deck=make_deck, pin_ends=pin_ends, strip_mesh=strip_mesh, resample=resample,
                         polyline_len=polyline_len, layer=layer, L_CONCRETE=L_CONCRETE, fill_thick_line=fill_thick_line,
                         stats=stats, path_mask=path_mask, urban=lambda x, y: density_at(density, x, y) > 0.04,
-                        points=load("points"), pieces=pieces)
+                        points=load("points"), pieces=pieces, under=under)
     pgeo = walkways.build_paths(wctx)
     walkways.build_barriers(wctx, pgeo)
     if parcels:

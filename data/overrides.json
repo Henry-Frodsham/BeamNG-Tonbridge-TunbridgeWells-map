@@ -3,5 +3,74 @@
  "paint": [],
  "signs": [],
  "notes": [],
- "reviewed": []
+ "reviewed": [],
+ "nodes": [
+  {
+   "id": "tsfork0",
+   "node": 10065670645,
+   "x": 660.5,
+   "y": 4487.0,
+   "from": [
+    661.9,
+    4492.9
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  },
+  {
+   "id": "tsfork1",
+   "node": 32039159,
+   "x": 656.5,
+   "y": 4500.5,
+   "from": [
+    661.3,
+    4499.8
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  },
+  {
+   "id": "tsfork2",
+   "node": 10065670647,
+   "x": 664.0,
+   "y": 4500.5,
+   "from": [
+    668.7,
+    4502.7
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  },
+  {
+   "id": "tsfork3",
+   "node": 10065670646,
+   "x": 665.0,
+   "y": 4507.0,
+   "from": [
+    670.0,
+    4505.2
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  },
+  {
+   "id": "tsfork4",
+   "node": 10065670648,
+   "x": 668.0,
+   "y": 4515.5,
+   "from": [
+    673.0,
+    4516.0
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  },
+  {
+   "id": "tsfork5",
+   "node": 2445101402,
+   "x": 670.0,
+   "y": 4523.5,
+   "from": [
+    675.0,
+    4523.2
+   ],
+   "note": "Tonbridge High St fork (Tonbridge School): Shipbourne Rd lane runs north beside London Rd under the box, traced from the aerial photo"
+  }
+ ],
+ "widths": []
 }

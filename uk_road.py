@@ -500,6 +500,7 @@ def build(ctx):
         L = math.hypot(a[0] - b[0], a[1] - b[1]) or 1.0
         return (a[0] - b[0]) / L, (a[1] - b[1]) / L          # pointing into the node
 
+    majors_at = {}
     for nid in list(ctx.ends_at):
         if nid in ctx.sig_junctions:
             continue
@@ -533,6 +534,7 @@ def build(ctx):
                 rest = [(q, e) for q, e in drv if q is not q0[0]]
                 q1 = max(rest, key=lambda qe: -(d0[0] * dir_at_node(*qe)[0] + d0[1] * dir_at_node(*qe)[1]) + qe[0].rank * 0.2)
                 majors = [q0[0], q1[0]]
+        majors_at[nid] = majors
         maj_half = max((q.width for q in majors), default=6.0) / 2
         for p, at_end in drv:
             if p in majors or p.roundabout:
@@ -615,19 +617,38 @@ def build(ctx):
 
     # ------------------------------------------------------------------ 3. crossings: zebras (OSM + Mapillary), signal crossings
     zebra_pts = []
+    mly_zeb = [(r["x"], r["y"]) for r in (ctx.mref or []) if r["v"] == "marking--discrete--crosswalk-zebra"]
+    osm_cross = []
     for nid, t in ctx.pt_tags.items():
         if t.get("highway") != "crossing" or nid not in ctx.node_piece:
             continue
         kind = t.get("crossing_ref") or t.get("crossing", "")
-        if kind in ("zebra",) or (kind in ("marked", "uncontrolled") and t.get("crossing_ref") != "pelican"):
-            p, i = ctx.node_piece[nid]
+        explicit = "zebra" in (t.get("crossing_ref"), t.get("crossing")) or "zebra" in (t.get("crossing:markings") or "")
+        p, i = ctx.node_piece[nid]
+        osm_cross.append(p.pts[i])
+        if explicit or (kind in ("marked", "uncontrolled") and t.get("crossing_ref") != "pelican"):
             if p.drivable and p.hw not in ("service", "track"):
-                zebra_pts.append((p, p.pts[i]))
+                cx, cy = p.pts[i]
+                ux, uy = piece_dir(p, cx, cy)
+                near = any(math.hypot(cx - a, cy - b) < 15 for a, b in mly_zeb)
+                # 'uncontrolled' / 'marked' in the UK is mostly a dropped kerb or a refuge: zebra only on photo evidence
+                if INF.zebra_ok(p, cx, cy, ux, uy, explicit, near, st):
+                    zebra_pts.append((p, (cx, cy)))
     for r in (ctx.mref or []):
         if r["v"] == "marking--discrete--crosswalk-zebra" and r["piece"].hw not in ("service", "track") and \
-                not any(math.hypot(r["x"] - q[0], r["y"] - q[1]) < 20 for _, q in zebra_pts):
-            zebra_pts.append((r["piece"], (r["x"], r["y"])))
-            st["zebras_from_mapillary"] += 1
+                not any(math.hypot(r["x"] - q[0], r["y"] - q[1]) < 20 for _, q in zebra_pts) and \
+                not any(math.hypot(r["x"] - a, r["y"] - b) < 20 for a, b in osm_cross):
+            ux, uy = piece_dir(r["piece"], r["x"], r["y"])
+            if INF.zebra_ok(r["piece"], r["x"], r["y"], ux, uy, False, True, st):
+                zebra_pts.append((r["piece"], (r["x"], r["y"])))
+                st["zebras_from_mapillary"] += 1
+    # traffic islands OSM knows about (crossing refuges, traffic_calming=island); Mapillary keep-left signs add more (6.)
+    refuges = []
+    for nid, t in ctx.pt_tags.items():
+        if nid in ctx.node_piece and (t.get("crossing:island") == "yes" or t.get("traffic_calming") == "island"):
+            p, i = ctx.node_piece[nid]
+            if p.drivable:
+                refuges.append((p, p.pts[i][0], p.pts[i][1], "osm"))
     for p, (cx, cy) in zebra_pts:
         ux, uy = piece_dir(p, cx, cy)
         lx, ly = -uy, ux
@@ -660,13 +681,18 @@ def build(ctx):
         if not p.drivable or p.hw in ("service", "track"):
             continue
         cx, cy = p.pts[i]
+        if not INF.signal_crossing_ok(cx, cy, ctx.mly or [], st):
+            continue
         ux, uy = piece_dir(p, cx, cy)
         lx, ly = -uy, ux
         hw = p.width / 2 - 0.2
+        # zig-zags belong to stand-alone crossings; a crossing that is part of a signalled junction has studs only
+        at_junction = any(math.hypot(cx - ctx.nodepos[n][0], cy - ctx.nodepos[n][1]) < 30
+                          for n in ctx.sig_junctions if n in ctx.nodepos)
         for off in (-1.2, 1.2):
             paint_line(ctx, [(cx + ux * off - lx * hw, cy + uy * off - ly * hw), (cx + ux * off + lx * hw, cy + uy * off + ly * hw)],
                        0.1, (0.1, 0.3), p.zf, W, step=0.2)
-        for sgn in (1, -1):
+        for sgn in (1, -1) if not at_junction else ():
             tx, ty = ux * sgn, uy * sgn
             gx, gy = cx + tx * 3.5, cy + ty * 3.5
             zz = U.zigzag(16.0, 8, 0.3)
@@ -729,6 +755,16 @@ def build(ctx):
             st["road_roundels"] += 1
         else:                                            # give way line seen in imagery: only at junction mouths
             if any(math.hypot(px - a, py - b) < 10 for a, b in gw_lines) or not near_any_j(px, py, 25):
+                continue
+            # only on a road that gives way: one of its ends within 25 m is a junction where it is not the through
+            # route (a line snapped onto the main road - the A26 at Morleys - would be painted across the major)
+            gives = False
+            for k_ in (0, -1):
+                n_ = p.nids[k_]
+                if n_ in majors_at and p not in majors_at[n_] and math.hypot(p.pts[k_][0] - px, p.pts[k_][1] - py) < 25:
+                    gives = True
+            if not gives:
+                st["infer_giveway_mly_on_major_dropped"] += 1
                 continue
             e0, e1 = (-(p.width / 2 - 0.2), p.width / 2 - 0.2) if p.oneway else (0.1, p.width / 2 - 0.2)
             A = (px + lx * e0, py + ly * e0)
@@ -839,6 +875,28 @@ def build(ctx):
                     if hit and hit[0] - p.width / 2 - hit[3].width / 2 >= 1.0:
                         isl = ((x0 + hit[1]) / 2, (y0 + hit[2]) / 2)
                         break
+            if isl is None and not p.oneway:
+                # a keep left sign on a two-way road stands on an island the map doesn't have: in the middle of this
+                # road (a refuge), or - photographed off to the side - in the mouth of a side road (a splitter island)
+                rx_, ry_ = r.get("raw", (x0, y0))
+                if abs(r["lat"]) < p.width / 2 + 0.5:
+                    refuges.append((p, x0, y0, "mly"))
+                    continue
+                mouth = None
+                for q_ in {q for i_ in (-1, 0, 1) for j_ in (-1, 0, 1)
+                           for q, _ in idx.g.get((int(math.floor(rx_ / idx.cell)) + i_, int(math.floor(ry_ / idx.cell)) + j_), ())}:
+                    if q_ is p or q_.oneway or not q_.drivable or q_.rank > p.rank:
+                        continue
+                    pr_ = INF.proj(q_.pts, rx_, ry_)
+                    if pr_ is None or pr_[0] > q_.width / 2 + 1.0:
+                        continue
+                    Lq = ctx.polyline_len(q_.pts)
+                    for end_s, nd_ in ((0.0, q_.nids[0]), (Lq, q_.nids[-1])):
+                        if abs(pr_[1] - end_s) < 30 and any(e_ is p for e_, _ in ctx.ends_at.get(nd_, ())):
+                            mouth = (q_, pr_[4][0], pr_[4][1])
+                if mouth is not None:
+                    refuges.append((mouth[0], mouth[1], mouth[2], "mly_mouth"))
+                    continue
             if isl is None:
                 st["mly_dropped_no_island"] += 1
                 continue
@@ -860,6 +918,37 @@ def build(ctx):
                 kind=v, road=p, rank=10 + r["n_img"], fits=fits) is not None:
             placed_signs.append((x, y, v))
             st["signs_from_mapillary"] += 1
+
+    # ------------------------------------------------------------------ 6b. traffic islands (refuges)
+    kl_face = U.mapillary_face("regulatory--keep-left--g1")
+    built = []
+    for p, x, y, src_ in sorted(refuges, key=lambda r: r[3] != "osm"):          # OSM position first, signs join it
+        if any(math.hypot(x - a, y - b) < 20 for a, b in built):
+            st["refuge_merged"] += 1
+            continue
+        if p.oneway or p.roundabout or p.width < REFUGE_MIN_W:
+            st["refuge_road_too_narrow_" + src_] += 1
+            continue
+        if src_ == "mly" and near_any(jn_pts, x, y, 25):
+            st["refuge_is_junction_nose"] += 1          # the sign is on the nose between the arms of a junction
+            continue
+        pr = INF.proj(p.pts, x, y)
+        if pr is None:
+            continue
+        s_, Lp = pr[1], ctx.polyline_len(p.pts)
+        # keep the island and its tapers off the junction mouths at either end of the piece (a splitter island in a
+        # side road mouth is shorter and starts just back from the give way line)
+        T_, len_ = (6.0, 4.0) if src_ == "mly_mouth" else (12.0, REFUGE_LEN)
+        need = len_ / 2 + T_ + 3.0
+        if Lp < 2 * need:
+            st["refuge_piece_too_short_" + src_] += 1
+            continue
+        s_ = min(max(s_, need), Lp - need)
+        cx, cy = INF.sub_polyline(p.pts, s_, s_ + 0.01)[0]
+        ux, uy = piece_dir(p, cx, cy)
+        refuge(ctx, p, cx, cy, ux, uy, kl_face, T=T_, length=len_)
+        built.append((cx, cy))
+        st["refuge_islands_" + src_] += 1
 
     # ------------------------------------------------------------------ 7. rule signs: no entry at one-way exits, speed terminals
     for p in P:
@@ -1070,6 +1159,61 @@ def hump(ctx, p, cx, cy, ux, uy, kind):
 
 
 W_PAINT = "tw_paint_white"
+
+REFUGE_MIN_W = 6.9       # carriageway that leaves a 3 m lane each side of a ~0.9 m island
+REFUGE_LEN = 5.0
+
+
+def refuge(ctx, p, cx, cy, ux, uy, keep_left_face, T=12.0, length=REFUGE_LEN):
+    """Pedestrian refuge / traffic island in the middle of a two-way road: a raised kerbed island (TSRGD keep-left
+    signs at both ends, 610) with hatched tapers on both approaches (1040) so traffic is led round it."""
+    lx, ly = -uy, ux
+    a = max(0.9, min(1.8, p.width - 6.0)) / 2              # half-width of the island
+    h = length / 2
+    mesh, mox, moy = ctx.tiles.get(cx, cy)
+    # outline: rectangle with rounded (half-octagon) noses
+    ring = []
+    for sgn in (1, -1):
+        for k in range(5):
+            ang = math.pi / 2 - k * math.pi / 4 if sgn == 1 else -math.pi / 2 - k * math.pi / 4
+            s_ = sgn * (h - a) + a * math.cos(ang)
+            l_ = a * math.sin(ang)
+            ring.append((cx + ux * s_ + lx * l_, cy + uy * s_ + ly * l_))
+    z = [p.zf(x, y) for x, y in ring]
+    top = 0.125
+    mesh.poly("tw_pavement", [(x - mox, y - moy, zz + top) for (x, y), zz in zip(ring, z)],
+              [(x / 1.5, y / 1.5) for x, y in ring], (0, 0, 1))
+    n = len(ring)
+    for i in range(n):
+        (x1, y1), (x2, y2) = ring[i], ring[(i + 1) % n]
+        z1, z2 = z[i], z[(i + 1) % n]
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L < 1e-6:
+            continue
+        mesh.poly("tw_kerb", [(x1 - mox, y1 - moy, z1 - 0.05), (x2 - mox, y2 - moy, z2 - 0.05),
+                              (x2 - mox, y2 - moy, z2 + top), (x1 - mox, y1 - moy, z1 + top)],
+                  [(0, 0), (L, 0), (L, 0.2), (0, 0.2)], (-(y2 - y1) / L, (x2 - x1) / L, 0))     # ring is clockwise
+    # approaches: diverging lines from the centre line to the island sides, hatched between them
+    for sgn in (1, -1):
+        e = (cx + ux * sgn * h, cy + uy * sgn * h)                   # island nose
+        tip = (cx + ux * sgn * (h + T), cy + uy * sgn * (h + T))     # where the centre line splits
+        for side in (1, -1):
+            paint_line(ctx, [tip, (e[0] + lx * side * (a + 0.15), e[1] + ly * side * (a + 0.15))], 0.1, None, p.zf,
+                       W_PAINT, step=0.5)
+        for k in range(1, 6):                                        # diagonal hatching, 2 m apart
+            f = k / 6.0
+            s0 = h + T * (1 - f)
+            wid = (a + 0.15) * f
+            b0 = (cx + ux * sgn * s0 + lx * wid, cy + uy * sgn * s0 + ly * wid)
+            b1 = (cx + ux * sgn * (s0 + 1.2 * wid) - lx * wid, cy + uy * sgn * (s0 + 1.2 * wid) - ly * wid)
+            paint_line(ctx, [b0, b1], 0.15, None, p.zf, W_PAINT, step=0.5)
+    # keep left signs on both noses, facing the traffic that arrives there
+    if keep_left_face is not None:
+        for sgn in (1, -1):
+            x, y = cx + ux * sgn * (h - a * 0.5), cy + uy * sgn * (h - a * 0.5)
+            sign(ctx, keep_left_face, x, y, p.zf(x, y) + top, ux * sgn, uy * sgn, bottom=0.6,
+                 kind="regulatory--keep-left--g1", road=p, rank=6)
+    ctx.stats["refuge_islands"] += 1
 
 
 def hump_z(p, x, y, cx, cy, ux, uy, prof):

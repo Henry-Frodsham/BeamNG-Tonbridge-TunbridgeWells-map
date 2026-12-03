@@ -64,6 +64,7 @@ select, input[type=text] { width:100%; }
         <button data-tool="paint">Draw paint</button>
         <button data-tool="sign">Place sign</button>
         <button data-tool="note">Note</button>
+        <button data-tool="node">Move road point</button>
       </div>
       <div class="row" id="eraseOpts"><select id="eraseWhat"><option value="paint">erase paint</option><option value="signs">erase signs</option><option value="parking">erase parked cars</option><option value="all">erase everything</option></select></div>
       <div class="row" id="paintOpts"><select id="paintStyle"></select></div>
@@ -91,9 +92,10 @@ const scale = () => Math.pow(2, map.getZoom());       // px per metre
 
 const groups = { sat: L.layerGroup().addTo(map), paint: L.layerGroup().addTo(map), signs: L.layerGroup().addTo(map),
                  roads: L.layerGroup(), park: L.layerGroup(), ov: L.layerGroup().addTo(map), grid: L.layerGroup().addTo(map),
-                 draft: L.layerGroup().addTo(map) };
+                 draft: L.layerGroup().addTo(map), nodes: L.layerGroup() };
 const sat = new Map(), rev = new Map(), revLayers = new Map();
-let OVD = { erase: [], paint: [], signs: [], notes: [], reviewed: [] };
+let OVD = { erase: [], paint: [], signs: [], notes: [], reviewed: [], nodes: [], widths: [] };
+let pickNode = null;
 let META = { faces: [], styles: [], names: {} };
 let tool = "select", draft = [];
 const $ = id => document.getElementById(id);
@@ -162,10 +164,16 @@ function drawTile(k, d) {
     groups.signs.addLayer(g); lays.push(g);
   }
   for (const r of d.road || []) {
-    const l = L.polyline(r.pts.map(q => LL(q[0], q[1])), { renderer: canvas, color: "#ffe14d", opacity: 0.22, lineCap: "butt" });
+    const wc = r.wsrc === "guess" ? "#ff4d4d" : r.wsrc === "hand" ? "#5fd38d" : "#ffe14d";   // red = width is a guess
+    const l = L.polyline(r.pts.map(q => LL(q[0], q[1])), { renderer: canvas, color: wc, opacity: 0.22, lineCap: "butt" });
     l._w = r.w; l._road = true; l.on("click", e => { L.DomEvent.stop(e); select("road", r, e.latlng); });
     const c = L.polyline(r.pts.map(q => LL(q[0], q[1])), { renderer: canvas, color: "#ffe14d", weight: 1, opacity: 0.7, dashArray: "4 4" });
     groups.roads.addLayer(l); groups.roads.addLayer(c); lays.push(l, c);
+  }
+  for (const [nid, x, y] of d.nodes || []) {          // OSM road nodes: what "Move road point" moves
+    const m = L.circleMarker(LL(x, y), { renderer: canvas, radius: 4, color: "#000", weight: 1, fillColor: "#fff", fillOpacity: 0.9 });
+    m.on("click", e => { if (tool !== "node") return; L.DomEvent.stop(e); pickNode = { nid, x, y }; drawDraftNode(); });
+    groups.nodes.addLayer(m); lays.push(m);
   }
   restyle();
 }
@@ -190,6 +198,7 @@ function drawGrid() {
   }
   $("progress").textContent = `${OVD.reviewed.length} of 1024 squares reviewed - ` +
     `${OVD.erase.length} erased areas, ${OVD.paint.length} drawn lines, ${OVD.signs.length} signs, ` +
+    `${(OVD.nodes || []).length} moved road points, ${(OVD.widths || []).length} road widths, ` +
     `${OVD.notes.filter(n => !n.done).length} open notes`;
 }
 
@@ -206,6 +215,11 @@ function drawOverrides() {
     groups.ov.addLayer(L.circleMarker(LL(e.x, e.y), { renderer: canvas, radius: 6, color: "#000", weight: 1,
       fillColor: "#5fd38d", fillOpacity: 1 }).on("click", click("signs", e)));
     groups.ov.addLayer(L.polyline([LL(e.x, e.y), LL(e.x + nx * 5, e.y + ny * 5)], { renderer: canvas, color: "#5fd38d", weight: 3 }));
+  }
+  for (const e of OVD.nodes || []) {
+    groups.ov.addLayer(L.polyline([LL(e.from[0], e.from[1]), LL(e.x, e.y)], { renderer: canvas, color: "#ffb020", weight: 2, dashArray: "3 3" }));
+    groups.ov.addLayer(L.circleMarker(LL(e.x, e.y), { renderer: canvas, radius: 6, color: "#000", weight: 1, fillColor: "#ffb020",
+      fillOpacity: 1 }).on("click", click("nodes", e)));
   }
   for (const e of OVD.notes) groups.ov.addLayer(L.circleMarker(LL(e.x, e.y), { renderer: canvas, radius: 7, color: "#fff",
     weight: 2, fillColor: e.done ? "#777" : "#2f7bff", fillOpacity: 1 }).bindTooltip(e.text).on("click", click("notes", e)));
@@ -261,7 +275,15 @@ function select(kind, r, ll) {
     h += `<div class="row">` + btn("Remove this sign", () => addErase([circle(r.x, r.y, 0.6)], "signs", r.o)) + `</div>`;
   } else if (kind === "road") {
     h += `<div><b>${esc(r.name || "(unnamed)")}</b> - ${r.hw}, ${r.w} m kerb to kerb${r.mph ? `, ${r.mph} mph` : ""}${r.oneway ? ", one-way" : ""}${r.lanes ? `, ${r.lanes} lane(s)` : ""}</div>`;
-    h += `<div class="muted">OSM way ${r.osm ? `<a href="https://www.openstreetmap.org/way/${r.osm}" target="_blank">${r.osm}</a>` : "-"}. If the yellow band does not match the kerbs in the photo, add a note saying what is wrong.</div>`;
+    h += `<div class="muted">width from: ${{ lidar: "LIDAR kerb channels", parcels: "Land Registry boundaries", tag: "OSM width tag", hand: "you", guess: "a guess for this road type (red band) - worth checking" }[r.wsrc] || "-"}</div>`;
+    const wov = (OVD.widths || []).find(e => e.way === r.osm);
+    h += `<div class="muted">OSM way ${r.osm ? `<a href="https://www.openstreetmap.org/way/${r.osm}" target="_blank">${r.osm}</a>` : "-"}. The yellow band (road widths layer) should run kerb to kerb in the photo.${wov ? ` <b>Your width: ${wov.width} m.</b>` : ""}</div>`;
+    if (r.osm) h += `<div class="row">` + btn("Set kerb-to-kerb width...", () => {
+      const v = parseFloat(window.prompt(`Kerb-to-kerb width in metres for ${r.name || "this road"} (whole OSM way; now ${r.w} m). Measure across the photo with the coordinates readout.`, wov ? wov.width : r.w));
+      if (!(v >= 2.5 && v <= 30)) return;
+      OVD.widths = (OVD.widths || []).filter(e => e.way !== r.osm);
+      OVD.widths.push({ id: uid(), way: r.osm, width: +v.toFixed(2), note: r.name || "" }); save(); select(kind, r, ll);
+    }) + `</div>`;
   } else if (kind.startsWith("ov:")) {
     const k = kind.slice(3);
     h += `<div><b>My fix: ${k}</b></div><pre>${esc(JSON.stringify(Object.assign({}, r, { poly: r.poly ? `${r.poly.length} points` : undefined, pts: r.pts ? `${r.pts.length} points` : undefined }), null, 1))}</pre>`;
@@ -284,6 +306,7 @@ const HINTS = {
   paint: "Click along the line (follow the paint in the photo), <span class=kbd>Enter</span> or double-click to finish. Draw lines in the direction of travel for one-sided styles.",
   sign: "Click where the post stands, then click a second point in the direction the sign FACE points (towards the traffic that reads it).",
   note: "Click the spot, then type what is wrong. Notes are for things I should fix by hand (road shape, missing junction...).",
+  node: "Reshape a road or junction: click a white OSM point, then click where the road centre really is in the photo. Junction points keep every road joined. Zoom in to see the points.",
 };
 function setTool(t) {
   tool = t; draft = []; groups.draft.clearLayers();
@@ -293,6 +316,12 @@ function setTool(t) {
   $("signOpts").style.display = t === "sign" ? "" : "none";
   $("hint").innerHTML = HINTS[t];
   map.getContainer().style.cursor = t === "select" ? "" : "crosshair";
+  pickNode = null;
+  if (t === "node") groups.nodes.addTo(map); else groups.nodes.remove();
+}
+function drawDraftNode() {
+  groups.draft.clearLayers();
+  if (pickNode) groups.draft.addLayer(L.circleMarker(LL(pickNode.x, pickNode.y), { radius: 8, color: "#ffb020", weight: 3, fill: false }));
 }
 document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => setTool(b.dataset.tool));
 function drawDraft() {
@@ -318,6 +347,11 @@ map.on("click", e => {
       OVD.signs.push({ id: uid(), x: a[0], y: a[1], heading: +hd.toFixed(1), face: $("signFace").value, note: "" });
       draft = []; drawDraft(); save();
     }
+  } else if (tool === "node") {
+    if (!pickNode) return;
+    OVD.nodes = (OVD.nodes || []).filter(e => e.node !== pickNode.nid);
+    OVD.nodes.push({ id: uid(), node: pickNode.nid, x: q[0], y: q[1], from: [pickNode.x, pickNode.y], note: "" });
+    pickNode = null; groups.draft.clearLayers(); save();
   } else if (tool === "note") {
     const text = window.prompt("What is wrong here?");
     if (text) { OVD.notes.push({ id: uid(), x: q[0], y: q[1], text, done: false }); save(); }

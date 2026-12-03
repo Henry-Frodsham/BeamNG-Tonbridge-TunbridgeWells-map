@@ -77,7 +77,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, open(fn, "rb").read()) if os.path.exists(fn) else self.send(200, b"{}")
         if p == "/api/overrides":
             d = json.load(open(OV.PATH, encoding="utf-8")) if os.path.exists(OV.PATH) else {}
-            for k in ("erase", "paint", "signs", "notes", "reviewed"):
+            for k in ("erase", "paint", "signs", "notes", "reviewed", "nodes", "widths"):
                 d.setdefault(k, [])
             return self.send(200, d)
         if p == "/api/parking":
@@ -107,8 +107,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, "")
         n = int(self.headers.get("Content-Length", "0"))
         d = json.loads(self.rfile.read(n))
-        clean = {k: d.get(k, []) for k in ("erase", "paint", "signs", "notes", "reviewed")}
-        for k in ("erase", "paint", "signs", "notes"):
+        clean = {k: d.get(k, []) for k in ("erase", "paint", "signs", "notes", "reviewed", "nodes", "widths")}
+        for k in ("erase", "paint", "signs", "notes", "nodes", "widths"):
             for e in clean[k]:
                 for f in list(e):
                     if f.startswith("_"):

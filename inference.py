@@ -17,6 +17,7 @@ Every source still leaves things no real UK road would have. This module holds t
                  opposite each other on narrow streets, not on bends.
 """
 import math
+import os
 from collections import defaultdict
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -464,3 +465,81 @@ def fit_box(poly, main, pieces, offset_line, stats, kerb_inset=0.25, snap=True):
     if out.geom_type != "Polygon":
         out = max(out.geoms, key=lambda g: g.area)
     return out.simplify(0.05)
+
+
+# ---------------------------------------------------------------------------------------------------- crossings
+_SAT = []
+
+
+def _sat():
+    if not _SAT:
+        try:
+            from parking_detect import Sat, SAT
+            _SAT.append(Sat(60) if os.path.isdir(SAT) else None)
+        except Exception:
+            _SAT.append(None)
+    return _SAT[0]
+
+
+def zebra_stripes(x, y, ux, uy, width, search=8.0):
+    """How strongly the aerial photo shows zebra stripes across the road near (x, y): the amplitude of the brightness
+    across the carriageway at the 1.2 m stripe period (0.6 m stripe + 0.6 m gap, TSRGD 1001.2), best within +-search m
+    along the road. None if there is no photo. Tagged zebras score ~6-30 (median 12); plain road ~3-12 (median 5.5),
+    so only a high score is evidence - a low one proves nothing (trees, shadow, a node a few metres off)."""
+    import numpy as np
+    sat = _sat()
+    if sat is None:
+        return None
+    lx, ly = -uy, ux
+    hw = width / 2 - 0.4
+    if hw < 1.5:
+        return None
+    lat = np.arange(-hw, hw, 0.15)
+    ph = np.exp(-2j * math.pi * lat / 1.2)
+    best = 0.0
+    for a in np.arange(-search, search + 0.01, 0.5):
+        prof = np.zeros(len(lat))
+        for b in (-0.9, -0.45, 0.0, 0.45, 0.9):
+            rgb = sat.sample(x + ux * (a + b) + lx * lat, y + uy * (a + b) + ly * lat)
+            if np.isnan(rgb).any():
+                return None
+            prof += rgb.mean(1)
+        prof /= 5
+        best = max(best, float(np.abs(((prof - prof.mean()) * ph).mean()) * 2))
+    return best
+
+
+ZEBRA_PHOTO_SURE = 12.0          # stripes this clear are a zebra whatever OSM says
+ZEBRA_PHOTO_BACKED = 8.0         # enough to back up a Mapillary zebra detection
+
+
+def zebra_ok(p, x, y, ux, uy, explicit, mly_near, stats):
+    """Should a crossing here be painted as a zebra?
+    explicit: OSM says zebra (crossing_ref / crossing / crossing:markings) - mappers stood there, keep.
+    Otherwise (OSM 'uncontrolled' / 'marked', which in the UK is mostly a dropped kerb or a refuge, or a Mapillary
+    detection alone): only with the photo's stripes behind it."""
+    if explicit:
+        stats["infer_zebra_osm"] += 1
+        return True
+    sc = zebra_stripes(x, y, ux, uy, p.width)
+    if sc is not None and (sc >= ZEBRA_PHOTO_SURE or (mly_near and sc >= ZEBRA_PHOTO_BACKED)):
+        stats["infer_zebra_photo_confirmed"] += 1
+        return True
+    stats["infer_zebra_dropped_unconfirmed"] += 1
+    return False
+
+
+def signal_crossing_ok(x, y, mly, stats, r=40.0):
+    """A signal-controlled crossing (pelican / puffin / toucan) where Mapillary has driven past (any detections
+    within r) but seen no traffic light is not there any more (or never was). No coverage: trust OSM."""
+    seen = lights = 0
+    for f in mly:
+        if abs(f["x"] - x) < r and abs(f["y"] - y) < r and math.hypot(f["x"] - x, f["y"] - y) < r:
+            seen += 1
+            if f["v"].startswith("object--traffic-light") or f["v"] == "marking--discrete--stop-line":
+                lights += 1
+    if lights or seen < 4:
+        stats["infer_signal_crossing_kept"] += 1
+        return True
+    stats["infer_signal_crossing_dropped_no_lights"] += 1
+    return False

@@ -4,7 +4,10 @@ data/overrides.json (tracked):
   {"erase":  [{"id", "poly": [[x, y], ...], "what": "paint" | "signs" | "parking" | "all", "note"}],
    "paint":  [{"id", "pts": [[x, y], ...], "style": <PAINT_STYLES key>, "note"}],
    "signs":  [{"id", "x", "y", "heading": deg (direction the sign FACE points, 0 = +y north, clockwise), "face", "note"}],
-   "notes":  [{"id", "x", "y", "text", "done": bool}]}        # free-text flags for the next agent to fix by hand
+   "notes":  [{"id", "x", "y", "text", "done": bool}],        # free-text flags for the next agent to fix by hand
+   "nodes":  [{"id", "node": OSM node id, "x", "y", "from": [x, y], "note"}],   # move an OSM node (road shape;
+                                                                                #   junctions stay connected)
+   "widths": [{"id", "way": OSM way id, "width": m, "note"}]}  # kerb-to-kerb width of a whole OSM way
 Coordinates are level metres (BNG - (558500, 142600)).
 
 The build also writes everything it painted / placed to cache3/review/ (see uk_road.REVIEW) so the tool can draw it
@@ -45,7 +48,7 @@ _data = None
 def load():
     global _data
     if _data is None:
-        _data = {"erase": [], "paint": [], "signs": [], "notes": []}
+        _data = {"erase": [], "paint": [], "signs": [], "notes": [], "nodes": [], "widths": []}
         if os.path.exists(PATH):
             d = json.load(open(PATH, encoding="utf-8"))
             for k in _data:
@@ -83,3 +86,13 @@ def erased(x, y, what):
 def heading_to_normal(deg):
     a = math.radians(deg)
     return math.sin(a), math.cos(a)
+
+
+def node_moves():
+    """{osm node id: (x, y)} - hand-moved road points."""
+    return {int(e["node"]): (float(e["x"]), float(e["y"])) for e in load()["nodes"]}
+
+
+def way_widths():
+    """{osm way id: kerb-to-kerb width}."""
+    return {int(e["way"]): float(e["width"]) for e in load()["widths"]}
