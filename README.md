@@ -61,6 +61,9 @@ python road_widths.py
 RW_PROD=lz RW_PCT=25 RW_OUT=rw_lz25.json python road_widths.py
 python corridor_widths.py                   # needs the INSPIRE parcels (step 3)
 
+# 5b. Parked cars seen in the aerial photo (needs sat_fetch.py and one build first, for the road list)
+python parking_detect.py
+
 # 6. Build the level (about 10 minutes for the whole map)
 python build3.py tunbridge_wells.zip
 # quick test build of a small area:
@@ -84,6 +87,8 @@ ranks candidate junctions). See `docs/DATA_SOURCES.md`.
 | `nearest_way.py X Y` | OpenStreetMap roads and tags near a map point |
 | `game_capture.py` | top-down renders from inside BeamNG (launches the game with `tools/beamng_capture`), side by side with the aerial photo |
 | `game_colours.py`, `building_gaps.py` | surface colours in-game vs photo; LIDAR roofs missing from the build |
+| `review/serve.py` | **review tool** at http://127.0.0.1:8765 — the photo with every generated marking/sign/parking spot on top; erase, redraw, place signs, leave notes (saved to `data/overrides.json`, applied on the next build). See `docs/REVIEW_TOOL.md` |
+| `parking_detect.py` | where cars are parked in the aerial photo -> kerbside parking spots for BeamNG's parked traffic |
 
 ## Data sources and attribution
 

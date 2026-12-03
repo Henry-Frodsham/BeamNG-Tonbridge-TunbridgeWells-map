@@ -42,6 +42,12 @@ in the same pull request.
 | `streetscape.py` | Catmull-Rom centreline densification; unified carriageway/kerb/pavement surface (shapely, per 512 m tile) |
 | `walkways.py` | footpaths, steps, footbridges, path barriers; property boundaries from INSPIRE parcels |
 | `furniture.py` | street furniture at Mapillary/OSM positions; road wear decals; gullies/manholes |
+| `overrides.py` | hand corrections from the review tool, `data/overrides.json` — **top authority**: erase polygons are checked inside `uk_road.paint_line` / `ground` / `sign` and `parking_sites`; added paint (TSRGD presets in `PAINT_STYLES`) and signs (Mapillary face names, `uk_signs.FACE_TABLE`) are placed by `uk_road.apply_overrides` at the end of `uk_road.build` |
+| `review/serve.py` + `review/index.html` | local review tool (http://127.0.0.1:8765): aerial photo + everything the build painted/placed (`cache3/review/t_<ix>_<iy>.json`, written by `build3.dump_review` from `uk_road.REVIEW`), road width bands, parking spots; erase / draw paint / place sign / note tools write `data/overrides.json`; squares marked reviewed are tracked there too |
+| `parking_detect.py` | parked cars seen in the aerial photo along both kerbs of town roads -> `cache3/parking_obs.json` (`--debug X Y` draws the runs over the photo) |
+| `parking_sites.py` | kerbside parking spots -> `levels/tunbridge_wells/city.sites.json` for the game's parked-traffic system (photo runs + OSM `parking:*`, minus 10 m junction mouths, yellow paint, glyphs, override erases) |
+| `fetch_os_ngd.py` | OS NGD "Road Track Or Path" surveyed carriageway polygons (needs `os_api_key.txt`; premium licence — must not reach the public repo/zip). Fetched only, not yet used by the build |
+| `lidar_paint.py` | road-paint intensity images from EA NLP point clouds (`cache3/lidar_pc/*.laz` -> `cache3/lidar_int/`), shown as a review-tool background. Needs `laspy[lazrs]`; not yet run on real data |
 | `bumps.py`, `signs_qa.py`, `render_top.py` | QA (see below) |
 | `count_tags.py`, `scan_tags.py`, `kerbtest.py` | one-off data exploration helpers |
 | `vendor/` | small JSON configs derived from vanilla levels (tree forest items + material defs, groundcover, waterblock template, tree heights) |
@@ -166,6 +172,11 @@ Full build â‰ˆ 10 min (run it in the background); a `--clip` build of central To
   `python nearest_way.py X Y [R]` prints the OSM ways (and tags) near a level point. The automatic flags are noisy;
   confirm by eye. Imagery is analysis-only â€” never trace or copy it into the map.
 
+- **Review tool** (the route to 1:1 markings): `python review/serve.py`, open http://127.0.0.1:8765. Generated paint is
+  cyan (white) / orange (yellow) over the photo; clicking a mark shows the `file:line function: source` that painted it
+  (so a systematic error can be fixed at its rule, not only erased). The maintainer's fixes land in
+  `data/overrides.json`; rebuild to apply. Treat open `notes` there as a work queue (set `done: true` when fixed).
+
 ## Performance budget (last full build)
 
 ~16.4 M mesh vertices in 2,732 shapes, ~640 k forest items (incl. ~270 k hedge "tufts"), ~14.5 k road decals plus
@@ -189,4 +200,18 @@ cut if performance drops: hedge tufts, road-wear decals, property-boundary hedge
   where people park; the Land Registry corridor is the usable width signal on terraced streets.
 - Yellow lines (parking restrictions) are still a town-centre heuristic â€” no open data.
 - ~3,100 Mapillary signs are unclassified and not rendered; direction signs are not rendered.
-- Ideas not yet done: parked cars, night lighting, land-use ground cover, LOD for distant buildings/boundaries.
+- Ideas not yet done: night lighting, land-use ground cover, LOD for distant buildings/boundaries.
+- Observed-data sources investigated 2026-12-03 (branch feature/observed-markings):
+  - EA Vertical Aerial Photography (open, 10-25 cm): only a 2013 20 cm flood-response strip over north Tonbridge
+    covers the map (checked every index layer of the `vertical-aerial-photography` WMS). Not usable for markings.
+  - EA NLP point cloud intensity: the survey portal's search API refuses scripted cross-site calls, so the LAZ tiles
+    must be downloaded by the maintainer through https://environment.data.gov.uk/survey; then run `lidar_paint.py`.
+  - OS NGD Road Track Or Path (surveyed kerb polygons): `fetch_os_ngd.py` ready; needs a free OS Data Hub key. Premium
+    licence: keep anything derived from it out of the public repo/zip (personal builds only). OS NGD has no road
+    marking feature type (Road Line = traffic-calming edges only).
+  - DfT D-TRO (digital traffic orders: yellow lines, bus lanes, speed limits): API docs are behind the portal login
+    (https://d-tro.dft.gov.uk) — needs the maintainer to register; no client written yet.
+  - Parked cars: `parking_detect.py` + `parking_sites.py` (above). Tuned on Judd Road / Silverdale Road; positions
+    come from the Esri photo, so the same caveat as hand-measured box outlines applies (see docs/DATA_SOURCES.md).
+    Several town streets look too narrow for the cars parked on them (Judd Road modelled 5.8 m, cars sit 2-3 m off
+    the centreline both sides): check widths with the review tool's "road widths" layer.

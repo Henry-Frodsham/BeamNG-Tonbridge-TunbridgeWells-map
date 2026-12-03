@@ -11,9 +11,42 @@ Sources, in order of authority:
 
 All geometry is flat-coloured mesh (see uk_signs.py), carriageway markings are visual-only, sign posts collide.
 """
-import json, math, os
+import json, linecache, math, os, sys
 from collections import defaultdict
 import uk_signs as U
+import overrides as OV
+
+# everything painted / placed, for the review tool: {'paint': [...], 'glyph': [...], 'sign': [...]}
+REVIEW = {'paint': [], 'glyph': [], 'sign': []}
+
+
+def _origin(skip=('paint_line', 'paint_mesh', 'ground', 'sign', '_origin')):
+    """'function:line  source' of the first caller outside the paint helpers (what generated this mark)."""
+    f = sys._getframe(1)
+    while f and f.f_code.co_name in skip:
+        f = f.f_back
+    if not f:
+        return '?'
+    src = linecache.getline(f.f_code.co_filename, f.f_lineno).strip()[:90]
+    return f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno} {f.f_code.co_name}: {src}"
+
+
+def _hull(pts):
+    pts = sorted(set(pts))
+    if len(pts) < 3:
+        return pts
+    def cr(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in pts:
+        while len(lo) >= 2 and cr(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(hi) >= 2 and cr(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]
 
 MPH = 0.44704
 
@@ -161,7 +194,12 @@ def ground(ctx, tris, ox, oy, tx, ty, z_of, mat, lift=0.045):
     """Lay carriageway-glyph triangles (x across to the right, y along travel) on the road surface."""
     if not tris:
         return
+    if OV.erased(ox, oy, "paint"):
+        ctx.stats["override_erased_glyphs"] += 1
+        return
     rx, ry = ty, -tx
+    hull = _hull([(round(ox + rx * u + tx * v, 2), round(oy + ry * u + ty * v, 2)) for t in tris for (u, v) in t])
+    REVIEW["glyph"].append({"o": _origin(), "m": mat[9:] if mat.startswith("tw_paint_") else mat, "hull": hull})
     mesh, mox, moy = ctx.tiles.get(ox, oy, visual=True)
     for a, b, c in U.subdivide(tris, 1.2):
         P = []
@@ -171,7 +209,7 @@ def ground(ctx, tris, ox, oy, tx, ty, z_of, mat, lift=0.045):
         mesh.poly(mat, P, [(q[0] * 0.5, q[1] * 0.5) for q in P], (0, 0, 1))
 
 
-def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1.0):
+def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1.0, keep=False):
     """Paint a (dashed) line along a world polyline. pattern = (mark, gap) or None for continuous."""
     if len(pts) < 2:
         return 0.0
@@ -188,6 +226,8 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
     mesh, mox, moy = ctx.tiles.get(mid[0], mid[1], visual=True)
     h = width / 2
     painted = 0.0
+    runs, cur = [], []
+    origin = _origin()
     for k in range(len(dense) - 1):
         a, b = dense[k], dense[k + 1]
         s0, s1 = s[k], s[k + 1]
@@ -208,21 +248,38 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
             f0, f1 = (e0 - s0) / (s1 - s0), (e1 - s0) / (s1 - s0)
             p0 = (a[0] + (b[0] - a[0]) * f0, a[1] + (b[1] - a[1]) * f0)
             p1 = (a[0] + (b[0] - a[0]) * f1, a[1] + (b[1] - a[1]) * f1)
+            if not keep and OV.erased((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, "paint"):
+                ctx.stats["override_erased_paint_m"] += e1 - e0
+                continue
+            if cur and math.hypot(cur[-1][0] - p0[0], cur[-1][1] - p0[1]) < 1e-3:
+                cur.append((round(p1[0], 2), round(p1[1], 2)))
+            else:
+                if len(cur) >= 2:
+                    runs.append(cur)
+                cur = [(round(p0[0], 2), round(p0[1], 2)), (round(p1[0], 2), round(p1[1], 2))]
             nx, ny = ns[k]
             quad = [(p0[0] - nx * h, p0[1] - ny * h), (p1[0] - nx * h, p1[1] - ny * h),
                     (p1[0] + nx * h, p1[1] + ny * h), (p0[0] + nx * h, p0[1] + ny * h)]
             P = [(q[0] - mox, q[1] - moy, z_of(*q) + lift) for q in quad]
             mesh.poly(mat, P, [(q[0] * 0.5, q[1] * 0.5) for q in P], (0, 0, 1))
             painted += e1 - e0
+    if len(cur) >= 2:
+        runs.append(cur)
+    if runs:
+        REVIEW["paint"].append({"o": origin, "m": mat[9:] if mat.startswith("tw_paint_") else mat, "w": width,
+                                "runs": runs})
     return painted
 
 
-def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=None):
+def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=None, keep=False):
     """Free-standing sign: face polygons on a plate facing (nx, ny), on a grey post. push = outward direction (away
     from the carriageway): the post is moved along it until it stands clear of every road and building, or the sign is
     dropped if there is no room. Returns plate top height (None if dropped)."""
     if not face:
         return gz
+    if not keep and OV.erased(x, y, "signs"):
+        ctx.stats["override_erased_signs"] += 1
+        return None
     if push is not None:
         back = back if back is not None else (nx, ny)   # default: step back towards the traffic it faces
         r = None
@@ -262,6 +319,8 @@ def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=No
     ctx.stats["signs"] += 1
     if hasattr(ctx, "sign_log"):
         ctx.sign_log.append((round(x, 2), round(y, 2), round(nx, 3), round(ny, 3)))
+    REVIEW["sign"].append({"o": _origin(), "x": round(x, 2), "y": round(y, 2), "nx": round(nx, 3), "ny": round(ny, 3),
+                           "h": round(cz + y1 - gz, 2)})
     return cz + y1
 
 
@@ -790,6 +849,42 @@ def build(ctx):
                     sign(ctx, face, x, y, ctx.hs(x, y), -tx, -ty, push=(lx * s_, ly * s_))
                 placed_signs.append((pt[0], pt[1], "speedterm"))
                 st["rule_signs_speed"] += 1
+
+    # ------------------------------------------------------------------ 8. hand corrections (data/overrides.json)
+    apply_overrides(ctx, idx)
+
+
+def apply_overrides(ctx, idx):
+    """Paint and signs added in the review tool. Erasing is done inside paint_line / ground / sign."""
+    ov = OV.load()
+    st = ctx.stats
+
+    def zf_at(x, y):
+        hit = idx.nearest(x, y, maxd=6.0)
+        return hit[1].zf if hit else (lambda X, Y: ctx.hs(X, Y) + 0.02)
+    for e in ov["paint"]:
+        spec = OV.PAINT_STYLES.get(e.get("style"))
+        pts = [tuple(q) for q in e.get("pts", [])]
+        if not spec or len(pts) < 2:
+            st["override_paint_bad"] += 1
+            continue
+        width, pattern, offs, mat = spec
+        mid = pts[len(pts) // 2]
+        zf = zf_at(*mid)
+        dense = ctx.resample(pts, 0.5)
+        for o in offs:
+            line = ctx.offset_line(dense, o) if o else dense
+            paint_line(ctx, line, width, pattern, zf, mat, step=0.3 if pattern and pattern[0] < 1 else 1.0, keep=True)
+        st["override_paint"] += 1
+    for e in ov["signs"]:
+        face = U.mapillary_face(e.get("face", ""))
+        if not face:
+            st["override_sign_bad"] += 1
+            continue
+        nx, ny = OV.heading_to_normal(float(e.get("heading", 0)))
+        x, y = float(e["x"]), float(e["y"])
+        sign(ctx, face, x, y, ctx.hs(x, y), nx, ny, keep=True)        # hand-placed: no push, it stands exactly there
+        st["override_signs"] += 1
 
 
 def beacon(ctx, x, y, gz):

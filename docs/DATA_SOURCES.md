@@ -7,6 +7,10 @@
 | HM Land Registry INSPIRE Index Polygons | property boundaries; public vs private land for pavements | Open Government Licence v3.0, Â© Crown copyright and database right | Per council zip from use-land-property-data.service.gov.uk/datasets/inspire (needs a cookie jar, see AGENTS.md): Tunbridge_Wells, Tonbridge_and_Malling, Sevenoaks, Wealden -> unzip to `cache3/inspire/<Council>/`, then `python inspire.py` |
 | Mapillary map features + images | real positions of signs, road markings, street furniture; yellow box confirmation | CC BY-SA 4.0 â€” Â© Mapillary contributors | Free client token in `mapillary_token.txt`; `python fetch_mapillary.py`, `python fetch_mapillary_detail.py`, `python fetch_mapillary_detail.py --objects` |
 | Esri World Imagery (aerial photos) | QA only: `sat_qa.py` compares the build with the photos. Nothing from it is copied into the map | Esri terms of use; analysis/viewing only, not redistributed | `python sat_fetch.py` (export endpoint, 500 m tiles at 0.3 m in EPSG:27700) into `cache3/sat/` |
+| Your own corrections (review tool) | erased / redrawn markings, placed signs, notes — `data/overrides.json` | yours | `python review/serve.py` |
+| OS NGD API Features, "Road Track Or Path" (optional) | surveyed carriageway / pavement outlines (~1:1250) | **OS premium data** (free monthly allowance on the OS Data Hub) — not redistributable: personal builds only, never commit derived data | free OS Data Hub key in `os_api_key.txt`, `python fetch_os_ngd.py` |
+| EA National LIDAR Programme point cloud (optional) | paint visible as laser intensity, also under trees (review-tool background) | Open Government Licence v3.0 | download LAZ from environment.data.gov.uk/survey into `cache3/lidar_pc/`, `python lidar_paint.py` |
+| DfT D-TRO (not yet used) | legal traffic orders: yellow lines, loading bans, bus lanes, speed limits | free, registration required | https://d-tro.dft.gov.uk |
 | OSTN15 (Ordnance Survey) | exact WGS84 <-> British National Grid transformation | via PROJ (open) | fetched automatically by pyproj |
 
 ## Hand-curated data
@@ -24,6 +28,12 @@ in `source`, rebuild, and mention it in the pull request. `find_boxes.py` ranks 
 OSM errors are better fixed upstream at openstreetmap.org too; `centreline_offsets.json` entries can then be removed.
 Outlines and extents measured on the Esri aerial photos are a small amount of hand-measured data; if the photo licence is
 a concern, re-measure them from Mapillary or a survey.
+
+**Parked cars** (`parking_detect.py`) are positioned from the Esri photo (where cars were parked when it was taken),
+and fixes drawn in the review tool are traced over it. Both are small derived datasets like the box outlines above:
+fine for personal use; before publishing a zip, decide whether you are comfortable with that or re-derive them from
+Mapillary / your own footage. Delete `cache3/parking_obs.json` to build without photo-derived parking (OSM-tagged
+parking stays).
 
 ## Attribution in the map
 
