@@ -53,6 +53,69 @@ def _resample(pts, step):
     return out
 
 
+CAR_HALF = 0.95          # half the width of a typical parked car
+KERB_GAP = 0.15          # car body to kerb
+FREE_TWO_WAY = 3.0       # carriageway left for traffic beside a parked car (or between two): one car + margin
+FREE_ONE_WAY = 2.7
+BEND_DEG = 35            # no parking where the road turns more than this within +-12 m (blind, blocks the bend)
+
+
+def sensible(cands, pieces, stats):
+    """Common-sense pass (inference.py): put every car at its kerb, and drop the ones that would obviously block
+    traffic - on a road too narrow to pass a parked car, opposite another parked car on a narrow street, or on a bend.
+    """
+    import uk_road
+    import inference as INF
+    idx = uk_road.PieceIndex(pieces)
+    out = []
+    for c in cands:
+        hit = idx.nearest(c["x"], c["y"], 4.0, pred=lambda q: q.hw != "pedestrian")
+        if hit is None:
+            stats["parking_infer_no_road"] += 1
+            continue
+        d, p, k, t, (px, py), (ux, uy), side = hit
+        sgn = 1 if side >= 0 else -1
+        w = p.width
+        if c["src"] == "photo":                        # the photo says which kerb, the map says where that kerb is
+            lat = w / 2 - CAR_HALF - KERB_GAP
+            c["x"], c["y"] = px - uy * sgn * lat, py + ux * sgn * lat
+        else:
+            lat = abs(side)
+        need = FREE_ONE_WAY if p.oneway else FREE_TWO_WAY
+        free = w / 2 + lat - CAR_HALF
+        if free < need:
+            stats["parking_infer_road_too_narrow"] += 1
+            continue
+        pr = INF.proj(p.pts, c["x"], c["y"])
+        if not p.oneway and pr is not None and INF.heading_change(p.pts, pr[1], 12.0) > math.radians(BEND_DEG):
+            stats["parking_infer_on_bend"] += 1
+            continue
+        c.update(piece=p, s=pr[1] if pr else 0.0, lat=lat, sgn=sgn, need=need)
+        out.append(c)
+    # opposite each other: both cars must leave room between them
+    run_len = {}
+    for c in out:
+        run_len[c["run"]] = run_len.get(c["run"], 0) + 1
+    by_piece = {}
+    for c in out:
+        by_piece.setdefault(id(c["piece"]), []).append(c)
+    dead = set()
+    for lst in by_piece.values():
+        lst.sort(key=lambda c: c["s"])
+        for i, a in enumerate(lst):
+            for b in lst[i + 1:]:
+                if b["s"] - a["s"] > SPOT_LEN:
+                    break
+                if a["sgn"] == b["sgn"] or id(a) in dead or id(b) in dead:
+                    continue
+                if a["lat"] + b["lat"] - 2 * CAR_HALF < a["need"]:
+                    # keep the side with the longer row of cars (isolated detections are the doubtful ones)
+                    lose = a if (run_len[a["run"]], a["src"] == "osm") < (run_len[b["run"]], b["src"] == "osm") else b
+                    dead.add(id(lose))
+                    stats["parking_infer_opposite_pinch"] += 1
+    return [c for c in out if id(c) not in dead]
+
+
 def build_sites(pieces, ends_at, hs, review, obs_path, offset_line, stats, inb=lambda x, y: True):
     """-> sites dict (or None if there is nothing to write)."""
     runs = []
@@ -110,9 +173,9 @@ def build_sites(pieces, ends_at, hs, review, obs_path, offset_line, stats, inb=l
                         return True
         return False
 
-    spots = []
+    cands = []
     taken = {}
-    for pts, side, way, src in runs:
+    for ri, (pts, side, way, src) in enumerate(runs):
         if (way, side) in banned_sides:
             stats["parking_runs_banned_osm"] += 1
             continue
@@ -132,13 +195,19 @@ def build_sites(pieces, ends_at, hs, review, obs_path, offset_line, stats, inb=l
             taken[key] = 1
             # UK: park facing the way traffic flows on your side; one-way streets: both sides face the flow
             fx, fy = (tx, ty) if (side == 1 or oneway) else (-tx, -ty)
-            q = _beam_rot(fx, fy)
-            spots.append({"name": f"tw_kerb_{len(spots)}", "oldId": 100000 + len(spots),   # sortedList needs oldId "pos": [round(x, 2), round(y, 2), round(hs(x, y) + 0.05, 2)],
-                          "rot": [round(v, 6) for v in q], "scl": [SPOT_W, SPOT_LEN, 3],
-                          "isMultiSpot": False, "spotAmount": 1, "spotDirection": "Left", "spotOffset": 0,
-                          "spotRotation": 0, "color": [1, 1, 1],
-                          "customFields": {"names": {}, "tags": {"street": True, src: True}, "types": {}, "values": {}}})
-            stats["parking_spots_" + src] += 1
+            cands.append({"x": x, "y": y, "f": (fx, fy), "run": ri, "src": src})
+    cands = sensible(cands, pieces, stats)
+    spots = []
+    for c in cands:
+        x, y = c["x"], c["y"]
+        q = _beam_rot(*c["f"])
+        spots.append({"name": f"tw_kerb_{len(spots)}", "oldId": 100000 + len(spots),   # sortedList needs oldId
+                      "pos": [round(x, 2), round(y, 2), round(hs(x, y) + 0.05, 2)],
+                      "rot": [round(v, 6) for v in q], "scl": [SPOT_W, SPOT_LEN, 3],
+                      "isMultiSpot": False, "spotAmount": 1, "spotDirection": "Left", "spotOffset": 0,
+                      "spotRotation": 0, "color": [1, 1, 1],
+                      "customFields": {"names": {}, "tags": {"street": True, c["src"]: True}, "types": {}, "values": {}}})
+        stats["parking_spots_" + c["src"]] += 1
     if not spots:
         return None
     return {"name": "city", "description": "Kerbside parking observed in aerial imagery + OSM parking tags",
