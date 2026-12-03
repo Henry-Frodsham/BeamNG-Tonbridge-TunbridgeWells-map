@@ -1,13 +1,104 @@
 [
- {"x": 664.0, "y": 4496.0, "label": "Tonbridge High St / London Rd / Shipbourne Rd (one lane, ~34 m long)",
+ {
+  "x": 664.0,
+  "y": 4496.0,
+  "label": "Tonbridge High St / London Rd / Shipbourne Rd (one lane, ~34 m long)",
   "source": "Mapillary photo review; outline from aerial photo check 2026-12",
-  "polygon": [[655.5, 4512.5], [667.0, 4513.0], [667.4, 4504.0], [667.4, 4492.0], [667.4, 4484.0], [667.0, 4479.0],
-              [662.0, 4478.5], [662.0, 4488.0], [660.5, 4496.0], [659.0, 4504.0], [657.3, 4509.0]]},
- {"x": 268.0, "y": 3394.0, "label": "Tonbridge station, Quarry Hill Rd / Vale Rd", "source": "Mapillary photo review"},
- {"x": -364.0, "y": -3155.5, "label": "A26 London Rd at Church Rd, TW Common - west lane box",
+  "polygon": [
+   [
+    660.0,
+    4512.5
+   ],
+   [
+    667.0,
+    4513.0
+   ],
+   [
+    667.4,
+    4504.0
+   ],
+   [
+    667.4,
+    4492.0
+   ],
+   [
+    667.4,
+    4484.0
+   ],
+   [
+    667.0,
+    4479.0
+   ],
+   [
+    662.0,
+    4478.5
+   ],
+   [
+    662.0,
+    4488.0
+   ],
+   [
+    660.8,
+    4496.0
+   ],
+   [
+    660.0,
+    4504.0
+   ]
+  ]
+ },
+ {
+  "x": 268.0,
+  "y": 3394.0,
+  "label": "Tonbridge station, Quarry Hill Rd / Vale Rd",
+  "source": "Mapillary photo review"
+ },
+ {
+  "x": -364.0,
+  "y": -3155.5,
+  "label": "A26 London Rd at Church Rd, TW Common - west lane box",
   "source": "aerial photo check 2026-12 (two lane boxes, clear middle lane)",
-  "polygon": [[-363.2, -3145.2], [-359.4, -3145.4], [-364.4, -3166.4], [-368.8, -3165.8]]},
- {"x": -353.0, "y": -3152.0, "label": "A26 London Rd at Church Rd, TW Common - east lane box",
+  "polygon": [
+   [
+    -363.2,
+    -3145.2
+   ],
+   [
+    -359.4,
+    -3145.4
+   ],
+   [
+    -364.4,
+    -3166.4
+   ],
+   [
+    -368.8,
+    -3165.8
+   ]
+  ]
+ },
+ {
+  "x": -353.0,
+  "y": -3152.0,
+  "label": "A26 London Rd at Church Rd, TW Common - east lane box",
   "source": "aerial photo check 2026-12 (two lane boxes, clear middle lane)",
-  "polygon": [[-351.6, -3140.6], [-347.4, -3141.0], [-353.2, -3164.0], [-359.0, -3163.0]]}
+  "polygon": [
+   [
+    -351.6,
+    -3140.6
+   ],
+   [
+    -347.4,
+    -3141.0
+   ],
+   [
+    -353.2,
+    -3164.0
+   ],
+   [
+    -359.0,
+    -3163.0
+   ]
+  ]
+ }
 ]

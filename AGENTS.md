@@ -77,6 +77,25 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
 
 ## Verified BeamNG engine facts (don't re-derive; these cost real debugging)
 
+- **Vanilla decal-road textures**: `decalroad/asphalt/AsphaltRoad_variation_01/*_o` (opacity) is an overlay mask
+  (median 23/255) - a road using it is ~90 % transparent. Use `m_asphalt_02/t_road_asphalt2_o` (opaque) for any road.
+  `m_asphalt_02/t_road_asphalt1_b` is beige (127,122,110) - tint it to grey. `tileable/tile/rooftiles/t_rooftiles_b` is
+  near-white greyscale (231) meant to be tinted; `concrete/sidewalk1` is pale concrete (193). (Measured from the dds in
+  content/assets/materials/*.zip.)
+- **Some DecalRoads never generate geometry in-game** (no log entry): in v10/v11 most residential/service street decals
+  in places (Judd Rd, TW centre side streets) did not draw, while others with identical material/settings did.
+  Changing material, width, renderPriority, `regenerate()`, raising maxDecalCount, hiding meshes/terrain: no effect.
+  Root cause not found. Workaround (v12): streetscape.py lays the whole kerb-to-kerb carriageway as a mesh in the
+  decal-receiving `d` tiles, so a road surface exists regardless; decals (markings, wear) project onto it.
+- **DecalRoads do not draw over meshes** (not with decalType "Visible Mesh" d-tiles, not with `overObjects: true`):
+  since the carriageway mesh (v12+), every road marking must be a paint mesh (uk_road.paint_line /
+  build3.paint_mesh, lift >= 0.04 above the road mesh at +0.006). Zebras, double yellows, edge lines and signal stop
+  lines were converted; road-wear decals are now hidden under the mesh (cosmetic, candidates for removal).
+- Generated TSStatics must use `collisionType: "Visible Mesh Final"`: with "Visible Mesh" every tile logs a
+  performance warning and the level log (capped at 1001 entries) was full before anything else could be reported.
+- Top-down captures: distant forest trees are drawn as camera-facing impostor cards and vanish when looking straight
+  down - judge tree cover from counts (LIDAR canopy vs crown area), not from overhead renders.
+
 - **rotationMatrix** (TSStatic, WaterBlock, SpawnSphere, forest items): the three ROWS are the object's x, y, z axes in
   world space. (Verified from west_coast_usa `trafficlight_city1.prefab` vs its `signals.json`.)
 - **WaterBlock** surface = `position.z`; the box hangs below it.
@@ -132,6 +151,15 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
 - `python render_top.py X Y HALF out.png` — top-down render (roads, paint, signs with facing arrows, buildings,
   fences/hedges). Look at it before claiming a visual fix.
 - For data questions, look at actual Mapillary photos (images API, `thumb_1024_url`) rather than guessing.
+- In-game top-down renders: `python game_capture.py jobs NAME:x0,y0,x1,y1[:tile] ...` then
+  `BEAMNG_DISPLAY=//./DISPLAY1 BEAMNG_RES="1920 1080" python game_capture.py run` (launches BeamNG on the level with the
+  capture mod `tools/beamng_capture` copied to `mods/unpacked/tw_capture/`, true orthographic free camera straight down,
+  midday, no motion blur/DoF, textures High; quits by itself; restores display/quality settings) and
+  `python game_capture.py pairs OUT` for game|aerial side-by-sides. Jobs can carry `lua` (run before the shot) and a
+  global `pre_lua`; `mode: "persp"` uses a narrow-FOV camera instead. Never leave a console variable changed by Lua:
+  the game saves it into the user's settings on exit (this happened once with maxDecalCount - restored).
+  `game_colours.py` = median colour per surface class, game vs photo; `building_gaps.py` = LIDAR roofs missing from
+  the build.
 - Aerial check: `python sat_fetch.py` (Esri World Imagery, 0.3 m, BNG, ~0.6 GB into `cache3/sat/`, ~25 min), then
   `python sat_qa.py index && python sat_qa.py scan && python sat_qa.py hotspots`, and
   `python sat_qa.py crop X Y HALF out.png` to look at a spot with the map drawn over the photo.

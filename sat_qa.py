@@ -29,7 +29,7 @@ DECAL = {'tw_asphalt_res': 'road', 'tw_asphalt_main': 'road', 'tw_dirt_road': 'd
          'tw_line_white': 'white', 'tw_zebra': 'white', 'tw_line_yellow_double': 'yellow'}
 MESH = {'tw_paint_white': 'white', 'tw_paint_yellow': 'yellow', 'tw_asphalt_fill': 'road', 'tw_deck': 'road',
         'tw_hump': 'hump', 'tw_pavement': 'pave', 'tw_kerb': 'kerb', 'tw_hedge': 'hedge', 'tw_fence': 'fence'}
-ROOF = ('tw_roof',)
+ROOF = ('tw_roof', 'tw_cladding')
 
 
 def tile_of(x, y): return int(math.floor(x / T)), int(math.floor(y / T))
