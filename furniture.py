@@ -103,11 +103,46 @@ def flat_cover(c, x, y, z, ang, hx, hy, mat):
     meshv.poly(mat, P, [(0, 0), (1, 0), (1, 1), (0, 1)], (0, 0, 1))
 
 
+def _on_deck(decks, x, y, hs, reach=10.0):
+    """If (x, y) is beside a bridge deck and well above the ground there (over water or a cutting), return the spot on
+    that deck's edge (x, y, z, unit vector from the deck centre out towards the spot); else None."""
+    best = None
+    for q in decks:
+        pave = q.pw if (q.pave_l or q.pave_r) else 0.0
+        hw = q.width / 2 + pave
+        for (ax, ay), (bx, by) in zip(q.pts, q.pts[1:]):
+            if min(ax, bx) - hw - reach > x or max(ax, bx) + hw + reach < x or \
+                    min(ay, by) - hw - reach > y or max(ay, by) + hw + reach < y:
+                continue
+            dx, dy = bx - ax, by - ay
+            L = math.hypot(dx, dy)
+            if L < 1e-6:
+                continue
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (L * L)))
+            px, py = ax + t * dx, ay + t * dy
+            d = math.hypot(x - px, y - py)
+            if d < hw + reach and (best is None or d < best[0]):
+                ux, uy = dx / L, dy / L
+                side = 1.0 if (x - px) * -uy + (y - py) * ux >= 0 else -1.0
+                best = (d, q, px, py, -uy * side, ux * side, hw)
+    if best is None:
+        return None
+    d, q, px, py, nx, ny, hw = best
+    # only where the deck really is in the air here (bridge ends sit on the ground: leave those alone)
+    if q.zf(px, py) - hs(x, y) < 2.0:
+        return None
+    off = min(d, hw - 0.3)
+    sx, sy = px + nx * off, py + ny * off
+    pave = q.pw if (q.pave_l or q.pave_r) else 0.0
+    return sx, sy, q.zf(sx, sy) + (0.12 if pave else 0.0), (nx, ny)
+
+
 def build(c, objs):
     """c: pieces, tiles, forest, hs, carriage, clear_spot(x,y,nx,ny), stats, decal, groups, mk(x,y,w,zf), resample,
     normals, polyline_len, urban(x,y), lamp_rot(rx, ry)"""
     st = c.stats
     lamp_pieces = defaultdict(int)
+    decks = [q for q in c.pieces if q.deck is not None and len(q.pts) >= 2]
     for o in objs:
         p, (tx, ty) = o["piece"], o["t"]
         kind = o["kind"]
@@ -141,6 +176,15 @@ def build(c, objs):
         x, y = r
         face = math.atan2(-ly, -lx)               # towards the road
         gz = c.hs(x, y) + (0.12 if pave and (abs(off) - p.width / 2) < pave + 0.3 else 0.0)
+        dk = _on_deck(decks, x, y, c.hs)
+        if dk is not None:
+            # photographed on a bridge: the terrain under it is the river / railway, so it stands on the deck's
+            # footway inside the parapet (lamps only - benches and bins on a bridge are almost always misplaced)
+            if kind != "lamp":
+                st["furniture_dropped_bridge"] += 1
+                continue
+            x, y, gz, (lx, ly) = dk
+            st["furniture_lamp_snapped_to_deck"] += 1
         if kind == "lamp":
             c.forest.add("tw_lamp", x, y, gz + 0.02, 1.0, rot=c.lamp_rot(-lx, -ly))
             lamp_pieces[p.idx] += 1

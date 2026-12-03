@@ -852,6 +852,12 @@ def build(ctx):
             st["mly_dropped_implausible"] += 1
             continue
         lx, ly = -ty, tx
+        if v == "regulatory--roundabout--g1" and not p.oneway and abs(r["lat"]) < p.width / 2 - 0.5 and \
+                any(n_ in mini_nodes and p.rank < max(q_.rank for q_, _ in ctx.ends_at.get(n_, ()) if q_.drivable)
+                    for n_ in (p.nids[0], p.nids[-1])):
+            # a roundabout sign photographed in the middle of a mini-roundabout's side arm stands on its splitter
+            # island (the main road through it has the sign on the verge; a noisy position puts it mid-road)
+            refuges.append((p, x0, y0, "mly"))
         if v in ("regulatory--keep-left--g1", "regulatory--keep-right--g1"):
             # these stand on traffic islands: only where the map has one (two one-way carriageways split around it)
             isl = None
@@ -926,16 +932,38 @@ def build(ctx):
         if any(math.hypot(x - a, y - b) < 20 for a, b in built):
             st["refuge_merged"] += 1
             continue
+        pr = INF.proj(p.pts, x, y)
+        if pr is None:
+            continue
+        s_, Lp = pr[1], ctx.polyline_len(p.pts)
+        # an arm of a mini-roundabout: the sign is on the arm's splitter island, which starts just back from the
+        # give way line (in-game report 2026-12: Shipbourne Rd / Dry Hill Park Rd / Yardley Park Rd)
+        mini_end = None
+        if src_ == "mly" and not p.oneway:
+            for end_s, nd_ in ((0.0, p.nids[0]), (Lp, p.nids[-1])):
+                if nd_ in mini_nodes and nd_ in ctx.nodepos and abs(s_ - end_s) < 35:
+                    mini_end = end_s
+        if mini_end is not None:
+            if p.width < 6.0 or Lp < 20:
+                st["refuge_mini_arm_too_narrow"] += 1
+                continue
+            s_ = 4.0 + 6.0 + 2.0
+            s_ = s_ if mini_end == 0.0 else Lp - s_
+            cx, cy = INF.sub_polyline(p.pts, s_, s_ + 0.01)[0]
+            if any(math.hypot(cx - a, cy - b) < 8 for a, b in built):
+                st["refuge_merged"] += 1
+                continue
+            ux, uy = piece_dir(p, cx, cy)
+            refuge(ctx, p, cx, cy, ux, uy, kl_face, T=6.0, length=4.0)
+            built.append((cx, cy))
+            st["refuge_islands_mini_arm"] += 1
+            continue
         if p.oneway or p.roundabout or p.width < REFUGE_MIN_W:
             st["refuge_road_too_narrow_" + src_] += 1
             continue
         if src_ == "mly" and near_any(jn_pts, x, y, 25):
             st["refuge_is_junction_nose"] += 1          # the sign is on the nose between the arms of a junction
             continue
-        pr = INF.proj(p.pts, x, y)
-        if pr is None:
-            continue
-        s_, Lp = pr[1], ctx.polyline_len(p.pts)
         # keep the island and its tapers off the junction mouths at either end of the piece (a splitter island in a
         # side road mouth is shorter and starts just back from the give way line)
         T_, len_ = (6.0, 4.0) if src_ == "mly_mouth" else (12.0, REFUGE_LEN)
@@ -951,6 +979,19 @@ def build(ctx):
         st["refuge_islands_" + src_] += 1
 
     # ------------------------------------------------------------------ 7. rule signs: no entry at one-way exits, speed terminals
+    def mly_near_n(x, y, r):
+        """Distinct Mapillary sign detections (raw, any age, any image count) within r m - how well photographed the
+        spot's signs are; 0 if any of them is a no-entry sign (then the pair is real and is placed)."""
+        n = 0
+        for rec in (ctx.mly or []):
+            if abs(rec["x"] - x) < r and abs(rec["y"] - y) < r and math.hypot(rec["x"] - x, rec["y"] - y) < r:
+                v = rec["v"]
+                if "no-entry" in v:
+                    return 0
+                if v.startswith(("regulatory--", "warning--", "information--", "complementary--")):
+                    n += 1
+        return n
+
     for p in P:
         if not p.drivable or not p.oneway or p.roundabout or p.nids[-1] is None:
             continue
@@ -959,11 +1000,51 @@ def build(ctx):
         arrivals = [q for q, e in others if (not q.oneway) or e]
         if not arrivals or ctx.polyline_len(p.pts) < 8:
             continue
-        pt, d = walk(p, True, 3.0)
-        if pt is None:
+        # a one-way carriageway that ends where a two-way road splits into a dual carriageway (its partner leaves
+        # the same node on the same side): drivers go round the central reserve, there is no no-entry pair there
+        _, d_in = walk(p, True, 6.0)
+        split = False
+        for q, e in others:
+            if not q.oneway or e or q.roundabout or d_in is None:
+                continue
+            qa, _ = ctx.point_at_dist_from_end(q.pts, min(8.0, ctx.polyline_len(q.pts)), from_end=False)
+            if qa is None:
+                continue
+            ex, ey = q.pts[0]
+            L_ = math.hypot(qa[0] - ex, qa[1] - ey) or 1.0
+            if ((qa[0] - ex) * -d_in[0] + (qa[1] - ey) * -d_in[1]) / L_ > 0.5:
+                split = True
+        if split:
+            st["rule_no_entry_skipped_dual_split"] += 1
             continue
+        # the pair stands in the mouth of the one-way street, clear of the road it leads into: walk back from the
+        # junction node until both posts are off every other carriageway (3 m from the node put an acute-angled
+        # mouth's pair out in the middle of the main road - Tonbridge High St / East St, in-game report 2026-12)
+        Lp_ = ctx.polyline_len(p.pts)
+        pos = None
+        for back in (3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 18.0, 22.0):
+            if back > Lp_ - 2.0:
+                break
+            pt, d = walk(p, True, back)
+            if pt is None:
+                break
+            lx, ly = -d[1], d[0]
+            off = p.width / 2 + 0.7
+            if all(not ctx.carriage.inside(pt[0] + lx * s_ * off, pt[1] + ly * s_ * off, 0.3, exclude=p.idx)
+                   for s_ in (1, -1)):
+                pos = (pt, d)
+                break
+        if pos is None:
+            st["rule_no_entry_no_room"] += 1
+            continue
+        pt, d = pos
         ux, uy = d[0], d[1]                              # travel direction at the exit
         if near_sign(pt[0], pt[1], ("regulatory--no-entry--g1", "noentry"), 30.0):
+            continue
+        # photographed junction mouth without a no-entry sign among the detections: the street is not one-way the
+        # way OSM says (or the restriction is signed some other way) - don't invent the pair
+        if mly_near_n(pt[0], pt[1], 30.0) >= 4:
+            st["rule_no_entry_dropped_photographed"] += 1
             continue
         lx, ly = -uy, ux
         for s_ in (1, -1):

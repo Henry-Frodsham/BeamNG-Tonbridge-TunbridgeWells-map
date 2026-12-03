@@ -2,6 +2,8 @@
 mapillary_token.txt
 os_api_key.txt
 dtro_credentials.json
+DTRO secrets*
+*secret*.txt
 .env
 
 # --- downloaded / derived data (multi-GB, regenerate with the fetch scripts) ---

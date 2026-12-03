@@ -178,6 +178,11 @@ def build(c):
             pave = p.pw if (p.pave_l or p.pave_r) else 0.0
             if p.deck is not None:
                 decks.append(ln.buffer(p.width / 2 + pave + 0.6, cap_style="flat"))
+                # the deck's carriageway is carriageway too: without it the kerb line had an edge straight across the
+                # road where the approach meets the deck, and the float-thin pavement sliver left along it got kerb
+                # faces - a 0.27 m wall across the lane (Sovereign Way bridge, in-game report 2026-12)
+                if p.drivable:
+                    road.append(ln.buffer(p.width / 2, cap_style="flat", join_style="round"))
                 continue
             if not p.drivable:
                 level.append(ln.buffer(p.width / 2, cap_style="flat"))
@@ -262,6 +267,9 @@ def build(c):
                 continue
             g = g.simplify(0.05)
             if g.is_empty or not isinstance(g, Polygon):
+                continue
+            if g.buffer(-0.25).is_empty:                # a sliver, not a footway (never kerb across a road)
+                st["pavement_slivers_dropped"] += 1
                 continue
             n = _tri_mesh(meshc, ox, oy, g, c.hs, KERB, "tw_pavement", 4.0, uvs=0.66)
             if n:

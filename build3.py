@@ -3044,7 +3044,9 @@ def main():
         if p.deck is not None:
             pave = p.pw if (p.pave_l or p.pave_r) else 0.0
             cut_under(p.deck, p.width / 2 + pave + 0.4)
-    # abutment pads: the ground right at each deck end sits exactly at deck height
+    # abutment pads: the ground right at each deck end meets the deck exactly. The pad carries on the deck's
+    # gradient: a flat pad at deck-end height on a bridge on a hill left a level shelf then a 20 % step up to the
+    # approach road (A26 over the A21 at Morleys, in-game report 2026-12).
     for nid, z in node_z.items():
         if nid not in ground_node:
             continue
@@ -3057,8 +3059,22 @@ def main():
         j0, i0, m = win
         XX, YY = np.meshgrid(TER_ORIGIN + (i0 + np.arange(m.shape[1])) * SQ, TER_ORIGIN + (j0 + np.arange(m.shape[0])) * SQ)
         w = np.clip((r + 3 - np.hypot(XX - x, YY - y)) / 3.0, 0, 1) * m
+        zt = z
+        dq = [(q, e) for q, e in ends_at[nid] if q.deck is not None]
+        if dq:
+            q, e = dq[0]
+            rs_, dk_ = q.deck
+            k_end, step = (len(rs_) - 1, -1) if e else (0, 1)
+            k = k_end
+            while 0 <= k + step < len(rs_) and math.hypot(rs_[k][0] - rs_[k_end][0], rs_[k][1] - rs_[k_end][1]) < 4.0:
+                k += step
+            run_ = math.hypot(rs_[k_end][0] - rs_[k][0], rs_[k_end][1] - rs_[k][1])
+            if run_ > 0.5:
+                ux_, uy_ = (rs_[k_end][0] - rs_[k][0]) / run_, (rs_[k_end][1] - rs_[k][1]) / run_   # out of the deck
+                g_ = max(-0.15, min(0.15, (float(dk_[k_end]) - float(dk_[k])) / run_))
+                zt = z + g_ * np.maximum((XX - x) * ux_ + (YY - y) * uy_, 0.0)   # under the deck: as before
         sl = (slice(j0, j0 + m.shape[0]), slice(i0, i0 + m.shape[1]))
-        H[sl] = H[sl] * (1 - w) + z * w
+        H[sl] = H[sl] * (1 - w) + zt * w
     for pts, deck in rails:
         if deck is not None:
             cut_under(deck, 2.4)

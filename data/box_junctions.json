@@ -3,7 +3,7 @@
   "x": 664.0,
   "y": 4496.0,
   "label": "Tonbridge High St / London Rd / Shipbourne Rd (one lane, ~34 m long)",
-  "source": "Mapillary photo review; outline from aerial photo check 2026-12",
+  "source": "Mapillary photo review; outline from aerial photo check 2026-12; left edge moved onto the in-game centre line after in-game report 2026-12 (box sat 2 m right of it, leaving a strip of the right lane clear)",
   "polygon": [
    [
     660.0,
@@ -30,15 +30,15 @@
     4479.0
    ],
    [
-    662.0,
+    660.2,
     4478.5
    ],
    [
-    662.0,
+    660.2,
     4488.0
    ],
    [
-    660.8,
+    660.2,
     4496.0
    ],
    [
