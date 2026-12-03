@@ -116,9 +116,10 @@ def sensible(cands, pieces, stats):
     return [c for c in out if id(c) not in dead]
 
 
-def build_sites(pieces, ends_at, hs, review, obs_path, offset_line, stats, inb=lambda x, y: True):
-    """-> sites dict (or None if there is nothing to write)."""
-    runs = []
+def build_sites(pieces, ends_at, hs, review, obs_path, offset_line, stats, inb=lambda x, y: True, bays=()):
+    """-> sites dict (or None if there is nothing to write). bays: legal parking places from the council's orders
+    (D-TRO) as (kerb-offset points, sgn, way, "dtro") runs - where people are allowed to park, photographed or not."""
+    runs = list(bays)
     if os.path.exists(obs_path):
         for r in json.load(open(obs_path)):
             runs.append((r["pts"], r["side"], r.get("osm"), "photo"))

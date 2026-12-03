@@ -10,7 +10,7 @@
 | Your own corrections (review tool) | erased / redrawn markings, placed signs, notes — `data/overrides.json` | yours | `python review/serve.py` |
 | OS NGD API Features, "Road Track Or Path" (optional) | surveyed carriageway / pavement outlines (~1:1250) | **OS premium data** (free monthly allowance on the OS Data Hub) — not redistributable: personal builds only, never commit derived data | free OS Data Hub key in `os_api_key.txt`, `python fetch_os_ngd.py` |
 | EA National LIDAR Programme point cloud (optional) | paint visible as laser intensity, also under trees (review-tool background) | Open Government Licence v3.0 | download LAZ from environment.data.gov.uk/survey into `cache3/lidar_pc/`, `python lidar_paint.py` |
-| DfT D-TRO (not yet used) | legal traffic orders: yellow lines, loading bans, bus lanes, speed limits | free, registration required | https://d-tro.dft.gov.uk |
+| DfT D-TRO (Kent County Council's traffic regulation orders) | legal yellow lines (no waiting at any time / at set times), parking bays, speed limits; also one-way, banned turns, loading bans, width/weight limits | free registration; check the D-TRO consumer terms before redistributing derived data | consumer app credentials in `dtro_credentials.json` (git-ignored), `python fetch_dtro.py` |
 | OSTN15 (Ordnance Survey) | exact WGS84 <-> British National Grid transformation | via PROJ (open) | fetched automatically by pyproj |
 
 ## Hand-curated data

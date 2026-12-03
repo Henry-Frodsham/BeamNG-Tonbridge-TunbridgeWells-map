@@ -19,6 +19,7 @@ import uk_road
 import walkways
 import streetscape
 import furniture
+import dtro
 import parking_sites
 import inference
 import structures
@@ -2684,6 +2685,10 @@ def main():
         print(f"  Mapillary denoised: {len(mref)} kept; dropped " + ", ".join(
             f"{k[13:]} {v}" for k, v in sorted(stats.items()) if k.startswith("mly_dropped_")))
     uk_road.resolve_speeds(pieces, mref if mref is not None else mly, speed_limit, stats)
+    # the council's speed limit orders (D-TRO) are the legal limits: they win over OSM and photographed signs
+    n_dt_ = dtro.apply_speeds(dtro.load(os.path.join(GRIDS, "dtro.json")), pieces, stats)
+    if n_dt_:
+        print(f"  speed limits: {n_dt_} pieces set from Kent's speed limit orders (D-TRO)")
     # bollards / gates mapped ON a road (modal filters, farm gates): physical barrier, so keep the AI off that piece
     bar_nodes = {e["id"] for e in load("points") if e.get("tags", {}).get("barrier") in walkways.BARRIERS}
     for p in pieces:
@@ -3490,6 +3495,14 @@ def main():
 
     zctx = [hs]
     yellow_items = []
+    yellow_single_items = []
+    # legal waiting restrictions (DfT D-TRO, fetch_dtro.py): where Kent's orders exist they ARE the yellow lines -
+    # double = no waiting at any time (TSRGD 1018.1), single = at set times (1017); the rules of thumb below are only
+    # for a build without the D-TRO download
+    dtro_rows = dtro.load(os.path.join(GRIDS, "dtro.json"))
+    DT_SPANS = dtro.kerb_spans(dtro_rows, pieces, uk_road.PieceIndex, stats) if dtro_rows else None
+    if DT_SPANS is not None:
+        print(f"  D-TRO: {len(dtro_rows)} provisions, {len(DT_SPANS)} kerb sides with restrictions or bays")
 
     def mk(x, y, w):
         return [rnd(x), rnd(y), rnd(zctx[0](x, y)), w]
@@ -3529,13 +3542,25 @@ def main():
         if p.mat == "tw_dirt_road" or p.hw in ("service", "track", "pedestrian"):
             continue
         rs = resample(p.pts, 3.0)
+        if DT_SPANS is not None and not p.roundabout and p.deck is None:
+            for sgn in (1, -1):
+                for cls, dest in (("double", yellow_items), ("single", yellow_single_items)):
+                    span = DT_SPANS.get((p.idx, sgn, cls))
+                    if not span:
+                        continue
+                    ln = offset_line(resample(p.pts, 1.0), sgn * (p.width / 2 - 0.3))
+                    acc = [0.0]
+                    for a_, b_ in zip(ln, ln[1:]):
+                        acc.append(acc[-1] + math.dist(a_, b_))
+                    dest.append((p, sgn, ln, [any(s0 <= d <= s1 for s0, s1 in span) for d in acc]))
         if p.rank >= 6 and (not p.urban or p.speed >= 17.5):      # 40 mph+ roads have edge lines in town too
             for sgn in (1, -1):
                 ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
                 keep = [not carriage.inside(x, y, 0.1, exclude=p.idx) for x, y in ln]
                 for run in runs_where(ln, keep):
                     paint_mesh(tiles, run, 0.12, p.zf)
-        elif p.urban and p.rank >= 2 and not p.roundabout and (p.centre < 1300 or (p.rank >= 5 and p.centre < 2200)):
+        elif DT_SPANS is None and p.urban and p.rank >= 2 and not p.roundabout and \
+                (p.centre < 1300 or (p.rank >= 5 and p.centre < 2200)):
             # Double yellow lines. OSM parking tags win; otherwise only main roads (secondary and up) in the town
             # centre get them along their whole length, and side streets only across the 10 m junction mouths -
             # the old "every central street" guess painted yellows where people park (aerial audit 2026-12).
@@ -3564,7 +3589,17 @@ def main():
     def _paint_yellow(p_, run_):
         for o_ in (-0.1, 0.1):                     # TSRGD 1018.1: two 100 mm lines
             paint_mesh(tiles, offset_line(run_, o_), 0.1, p_.zf, "tw_paint_yellow", step=0.5)
-    inference.yellow_lines(yellow_items, pieces, carriage, polyline_len, _paint_yellow, stats)
+    if DT_SPANS is None:
+        inference.yellow_lines(yellow_items, pieces, carriage, polyline_len, _paint_yellow, stats)
+    else:
+        # legal lines: no guessing across gaps (a gap in an order is a bay or a dropped kerb); still stop at side roads
+        inference.yellow_lines(yellow_items, pieces, carriage, polyline_len, _paint_yellow, stats, max_gap=2.5)
+
+        def _paint_single(p_, run_):
+            paint_mesh(tiles, run_, 0.1, p_.zf, "tw_paint_yellow", step=0.5)
+        inference.yellow_lines(yellow_single_items, pieces, carriage, polyline_len, _paint_single, stats, max_gap=2.5)
+        stats["dtro_yellow_sides_double"] = len(yellow_items)
+        stats["dtro_yellow_sides_single"] = len(yellow_single_items)
     # ---- traffic signals (before give-way lines: signalised junctions get stop lines instead)
     print("roads: traffic signals...")
     sig_json, sig_statics, sig_marks, sig_junctions = build_signals(pieces, ends_at, pt_tags, tiles, stats, mly)
@@ -4046,8 +4081,20 @@ def main():
     write_items(os.path.join(MG, "traffic_signals", "items.level.json"), sig_statics)
     write_json(os.path.join(L, "signals.json"), sig_json)
     # ---- kerbside parking spots for the game's parked-traffic system (parking_sites.py)
+    bay_runs = []
+    for (pi_, sgn_, cls_), spans_ in (DT_SPANS or {}).items():
+        if cls_ != "bay":
+            continue
+        q_ = pieces[pi_]
+        if q_.width < 5.0:
+            continue
+        for s0_, s1_ in spans_:
+            seg_ = inference.sub_polyline(q_.pts, s0_, s1_)
+            if len(seg_) >= 2 and s1_ - s0_ >= 5.0:
+                bay_runs.append((offset_line(seg_, sgn_ * (q_.width / 2 - 1.1)), sgn_, getattr(q_, "way", None), "dtro"))
+    stats["parking_runs_dtro_bays"] = len(bay_runs)
     sites = parking_sites.build_sites(pieces, ends_at, hs, uk_road.REVIEW, os.path.join(GRIDS, "parking_obs.json"),
-                                      offset_line, stats, inb)
+                                      offset_line, stats, inb, bays=bay_runs)
     if sites:
         write_json(os.path.join(L, "city.sites.json"), sites, indent=None)
         print(f"  parking: {len(sites['parkingSpots'])} kerbside spots (photo {stats['parking_spots_photo']}, "
