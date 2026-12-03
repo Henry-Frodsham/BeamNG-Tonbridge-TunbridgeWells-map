@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marking Review</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root { --bg:#16181c; --panel:#1f2228; --line:#343842; --text:#e6e8ec; --muted:#9aa1ad; --accent:#4cc2ff; --warn:#ff6b6b; --ok:#5fd38d; }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, sans-serif; }
+#wrap { display:flex; height:100%; }
+#map { flex:1; background:#0d0e10; cursor:crosshair; }
+#side { width:360px; background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; }
+#side section { padding:10px 12px; border-bottom:1px solid var(--line); }
+#side h2 { margin:0 0 6px; font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+button, select, input, textarea { font:inherit; color:var(--text); background:#2a2e36; border:1px solid var(--line); border-radius:6px; padding:5px 8px; }
+button { cursor:pointer; }
+button:hover { border-color:var(--accent); }
+button.on { background:var(--accent); color:#04121b; border-color:var(--accent); }
+.row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+.tools button { flex:1 1 30%; }
+#info { flex:1; overflow:auto; }
+#info pre { white-space:pre-wrap; word-break:break-word; background:#15171b; padding:6px; border-radius:6px; margin:4px 0; font-size:12px; }
+.muted { color:var(--muted); }
+.kbd { font-family:ui-monospace, monospace; background:#15171b; padding:0 4px; border-radius:4px; }
+#status { font-size:12px; }
+label { display:flex; gap:4px; align-items:center; }
+select, input[type=text] { width:100%; }
+.list div { display:flex; justify-content:space-between; gap:6px; padding:2px 0; border-bottom:1px dashed var(--line); }
+.list a { color:var(--accent); cursor:pointer; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="map"></div>
+  <div id="side">
+    <section>
+      <h2>Go to</h2>
+      <div class="row"><input id="search" type="text" list="names" placeholder="Road name, or x,y"><datalist id="names"></datalist></div>
+      <div class="row muted" id="coords">-</div>
+    </section>
+    <section>
+      <h2>Show</h2>
+      <div class="row">
+        <label><input type="checkbox" id="lyPaint" checked> paint</label>
+        <label><input type="checkbox" id="lySigns" checked> signs</label>
+        <label><input type="checkbox" id="lyRoads"> road widths</label>
+        <label><input type="checkbox" id="lyOv" checked> my fixes</label>
+        <label><input type="checkbox" id="lyPark"> parked cars</label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="trueCol"> true paint colours</label>
+        <label>photo <input type="range" id="photoOp" min="0" max="100" value="100"></label>
+        <label id="lidarLbl" style="display:none"><input type="checkbox" id="lidarBg"> lidar paint (instead of photo)</label>
+      </div>
+    </section>
+    <section class="tools">
+      <h2>Tool</h2>
+      <div class="row">
+        <button data-tool="select" class="on">Select</button>
+        <button data-tool="erase">Erase area</button>
+        <button data-tool="paint">Draw paint</button>
+        <button data-tool="sign">Place sign</button>
+        <button data-tool="note">Note</button>
+      </div>
+      <div class="row" id="eraseOpts"><select id="eraseWhat"><option value="paint">erase paint</option><option value="signs">erase signs</option><option value="parking">erase parked cars</option><option value="all">erase everything</option></select></div>
+      <div class="row" id="paintOpts"><select id="paintStyle"></select></div>
+      <div class="row" id="signOpts"><select id="signFace"></select></div>
+      <div class="row muted" id="hint"></div>
+    </section>
+    <section>
+      <h2>Progress</h2>
+      <div class="row"><button id="markTile">Mark this 500 m square reviewed</button></div>
+      <div class="row muted" id="progress"></div>
+      <div class="row" id="status"></div>
+    </section>
+    <section id="info"><h2>Selected</h2><div class="muted">Click a mark, sign or road. Generated paint is drawn cyan (white lines) and orange (yellow lines) so you can tell it apart from the real paint in the photo.</div></section>
+  </div>
+</div>
+<script>
+"use strict";
+const T = 500;
+const map = L.map("map", { crs: L.CRS.Simple, minZoom: -5, maxZoom: 5, zoomSnap: 0.25, zoomDelta: 0.5,
+                           doubleClickZoom: false, preferCanvas: true, attributionControl: false });
+const canvas = L.canvas({ padding: 0.3, tolerance: 6 });
+const LL = (x, y) => L.latLng(y, x);
+const P = ll => [Math.round(ll.lng * 100) / 100, Math.round(ll.lat * 100) / 100];
+const scale = () => Math.pow(2, map.getZoom());       // px per metre
+
+const groups = { sat: L.layerGroup().addTo(map), paint: L.layerGroup().addTo(map), signs: L.layerGroup().addTo(map),
+                 roads: L.layerGroup(), park: L.layerGroup(), ov: L.layerGroup().addTo(map), grid: L.layerGroup().addTo(map),
+                 draft: L.layerGroup().addTo(map) };
+const sat = new Map(), rev = new Map(), revLayers = new Map();
+let OVD = { erase: [], paint: [], signs: [], notes: [], reviewed: [] };
+let META = { faces: [], styles: [], names: {} };
+let tool = "select", draft = [];
+const $ = id => document.getElementById(id);
+
+// ------------------------------------------------------------------ view state in the URL hash
+function loadHash() {
+  const m = location.hash.match(/^#(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)/);
+  if (m) map.setView(LL(+m[1], +m[2]), +m[3]); else map.setView(LL(2400, 2300), 0);   // TW centre
+}
+function saveHash() { const c = map.getCenter(); history.replaceState(null, "", `#${c.lng.toFixed(1)},${c.lat.toFixed(1)},${map.getZoom()}`); }
+
+// ------------------------------------------------------------------ aerial tiles + review data, loaded for the view
+function visibleTiles(margin) {
+  const b = map.getBounds();
+  const x0 = Math.floor(b.getWest() / T) - margin, x1 = Math.floor(b.getEast() / T) + margin;
+  const y0 = Math.floor(b.getSouth() / T) - margin, y1 = Math.floor(b.getNorth() / T) + margin;
+  const out = [];
+  for (let iy = Math.max(y0, -16); iy <= Math.min(y1, 15); iy++)
+    for (let ix = Math.max(x0, -16); ix <= Math.min(x1, 15); ix++) out.push([ix, iy]);
+  return out;
+}
+function refresh() {
+  saveHash();
+  const z = map.getZoom();
+  const want = new Set(z >= -3 ? visibleTiles(0).map(t => t.join("_")) : []);
+  for (const [k, lay] of sat) if (!want.has(k)) { groups.sat.removeLayer(lay); sat.delete(k); }
+  for (const k of want) if (!sat.has(k)) {
+    const [ix, iy] = k.split("_").map(Number);
+    const lay = L.imageOverlay($("lidarBg").checked ? `/lidar/${k}.png` : `/sat/${k}.jpg`, [LL(ix * T, iy * T), LL(ix * T + T, iy * T + T)],
+                               { opacity: $("photoOp").value / 100 });
+    groups.sat.addLayer(lay); sat.set(k, lay);
+  }
+  const wantR = new Set(z >= -1 ? visibleTiles(1).map(t => t.join("_")) : []);
+  for (const [k, lays] of revLayers) if (!wantR.has(k)) { lays.forEach(l => l.remove()); revLayers.delete(k); }
+  for (const k of wantR) if (!revLayers.has(k)) {
+    revLayers.set(k, []);
+    (rev.has(k) ? Promise.resolve(rev.get(k)) : fetch(`/review/${k}.json`).then(r => r.json()))
+      .then(d => { rev.set(k, d); if (revLayers.has(k)) drawTile(k, d); });
+  }
+  restyle();
+  drawGrid();
+}
+
+const COL = { white: "#3fe6ff", yellow: "#ffa21a" }, TRUE = { white: "#ffffff", yellow: "#ffd200" };
+function paintCol(m) { const c = $("trueCol").checked ? TRUE : COL; return c[m] || "#ff4dd2"; }
+
+function drawTile(k, d) {
+  const lays = revLayers.get(k);
+  for (const r of d.paint || []) {
+    const l = L.polyline(r.runs.map(run => run.map(q => LL(q[0], q[1]))), { renderer: canvas, color: paintCol(r.m), opacity: 0.95,
+                                                         lineCap: "butt", interactive: true });
+    l._w = r.w; l._m = r.m; l.on("click", e => { L.DomEvent.stop(e); select("paint", r, e.latlng); });
+    groups.paint.addLayer(l); lays.push(l);
+  }
+  for (const r of d.glyph || []) {
+    const l = L.polygon(r.hull.map(q => LL(q[0], q[1])), { renderer: canvas, color: paintCol(r.m), weight: 1,
+                                                           fillOpacity: 0.45 });
+    l._m = r.m; l.on("click", e => { L.DomEvent.stop(e); select("glyph", r, e.latlng); });
+    groups.paint.addLayer(l); lays.push(l);
+  }
+  for (const r of d.sign || []) {
+    const g = L.layerGroup([
+      L.circleMarker(LL(r.x, r.y), { renderer: canvas, radius: 5, color: "#000", weight: 1, fillColor: "#ff3b3b", fillOpacity: 1 }),
+      L.polyline([LL(r.x, r.y), LL(r.x + r.nx * 4, r.y + r.ny * 4)], { renderer: canvas, color: "#ff3b3b", weight: 2 }) ]);
+    g.eachLayer(l => l.on("click", e => { L.DomEvent.stop(e); select("sign", r, e.latlng); }));
+    groups.signs.addLayer(g); lays.push(g);
+  }
+  for (const r of d.road || []) {
+    const l = L.polyline(r.pts.map(q => LL(q[0], q[1])), { renderer: canvas, color: "#ffe14d", opacity: 0.22, lineCap: "butt" });
+    l._w = r.w; l._road = true; l.on("click", e => { L.DomEvent.stop(e); select("road", r, e.latlng); });
+    const c = L.polyline(r.pts.map(q => LL(q[0], q[1])), { renderer: canvas, color: "#ffe14d", weight: 1, opacity: 0.7, dashArray: "4 4" });
+    groups.roads.addLayer(l); groups.roads.addLayer(c); lays.push(l, c);
+  }
+  restyle();
+}
+
+function restyle() {
+  const s = scale();
+  groups.paint.eachLayer(l => { if (l._w) l.setStyle({ weight: Math.max(1.5, l._w * s), color: paintCol(l._m) });
+                                else if (l._m) l.setStyle({ color: paintCol(l._m) }); });
+  groups.roads.eachLayer(l => { if (l._road) l.setStyle({ weight: Math.max(2, l._w * s) }); });
+}
+
+// ------------------------------------------------------------------ reviewed-square grid
+function drawGrid() {
+  groups.grid.clearLayers();
+  const done = new Set(OVD.reviewed);
+  if (map.getZoom() < -3) return;
+  for (const [ix, iy] of visibleTiles(0)) {
+    const k = `${ix}_${iy}`;
+    groups.grid.addLayer(L.rectangle([LL(ix * T, iy * T), LL(ix * T + T, iy * T + T)], {
+      renderer: canvas, interactive: false, weight: 1, color: done.has(k) ? "#5fd38d" : "#ffffff",
+      opacity: done.has(k) ? 0.8 : 0.15, fill: done.has(k), fillOpacity: 0.06 }));
+  }
+  $("progress").textContent = `${OVD.reviewed.length} of 1024 squares reviewed - ` +
+    `${OVD.erase.length} erased areas, ${OVD.paint.length} drawn lines, ${OVD.signs.length} signs, ` +
+    `${OVD.notes.filter(n => !n.done).length} open notes`;
+}
+
+// ------------------------------------------------------------------ overrides
+function drawOverrides() {
+  groups.ov.clearLayers();
+  const click = (kind, e) => ev => { L.DomEvent.stop(ev); select("ov:" + kind, e, ev.latlng); };
+  for (const e of OVD.erase) groups.ov.addLayer(L.polygon(e.poly.map(q => LL(q[0], q[1])),
+    { renderer: canvas, color: "#ff4d4d", weight: 2, dashArray: "6 4", fillOpacity: 0.12 }).on("click", click("erase", e)));
+  for (const e of OVD.paint) groups.ov.addLayer(L.polyline(e.pts.map(q => LL(q[0], q[1])),
+    { renderer: canvas, color: "#c76bff", weight: 4 }).on("click", click("paint", e)));
+  for (const e of OVD.signs) {
+    const a = e.heading * Math.PI / 180, nx = Math.sin(a), ny = Math.cos(a);
+    groups.ov.addLayer(L.circleMarker(LL(e.x, e.y), { renderer: canvas, radius: 6, color: "#000", weight: 1,
+      fillColor: "#5fd38d", fillOpacity: 1 }).on("click", click("signs", e)));
+    groups.ov.addLayer(L.polyline([LL(e.x, e.y), LL(e.x + nx * 5, e.y + ny * 5)], { renderer: canvas, color: "#5fd38d", weight: 3 }));
+  }
+  for (const e of OVD.notes) groups.ov.addLayer(L.circleMarker(LL(e.x, e.y), { renderer: canvas, radius: 7, color: "#fff",
+    weight: 2, fillColor: e.done ? "#777" : "#2f7bff", fillOpacity: 1 }).bindTooltip(e.text).on("click", click("notes", e)));
+  drawGrid();
+}
+let saveTimer = null;
+function save() {
+  drawOverrides();
+  $("status").textContent = "saving...";
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => fetch("/api/overrides", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(OVD) }).then(r => r.json()).then(() => {
+      $("status").innerHTML = `<span style="color:var(--ok)">saved</span> to data/overrides.json - rebuild to see it in game`;
+    }).catch(err => { $("status").innerHTML = `<span style="color:var(--warn)">save failed: ${err}</span>`; }), 300);
+}
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// ------------------------------------------------------------------ selection panel
+function esc(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
+function bufferRun(run, r) {               // polygon around a polyline (for "erase this mark")
+  const L_ = [], R_ = [];
+  for (let i = 0; i < run.length; i++) {
+    const a = run[Math.max(0, i - 1)], b = run[Math.min(run.length - 1, i + 1)];
+    let dx = b[0] - a[0], dy = b[1] - a[1]; const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+    L_.push([run[i][0] - dy * r - (i === 0 ? dx * r : 0), run[i][1] + dx * r - (i === 0 ? dy * r : 0)]);
+    R_.push([run[i][0] + dy * r - (i === 0 ? dx * r : 0), run[i][1] - dx * r - (i === 0 ? dy * r : 0)]);
+  }
+  const e = run.length - 1;
+  let dx = run[e][0] - run[Math.max(0, e - 1)][0], dy = run[e][1] - run[Math.max(0, e - 1)][1];
+  const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+  L_[e] = [L_[e][0] + dx * r, L_[e][1] + dy * r]; R_[e] = [R_[e][0] + dx * r, R_[e][1] + dy * r];
+  return L_.concat(R_.reverse()).map(q => [+q[0].toFixed(2), +q[1].toFixed(2)]);
+}
+function circle(x, y, r) { const o = []; for (let k = 0; k < 16; k++) o.push([+(x + r * Math.cos(k * Math.PI / 8)).toFixed(2), +(y + r * Math.sin(k * Math.PI / 8)).toFixed(2)]); return o; }
+
+function select(kind, r, ll) {
+  const box = $("info");
+  const [cx, cy] = P(ll);
+  let h = `<h2>Selected</h2>`;
+  const btn = (label, fn) => { const id = "b" + uid(); setTimeout(() => { const el = $(id); if (el) el.onclick = fn; }); return `<button id="${id}">${label}</button> `; };
+  if (kind === "paint") {
+    const len = r.runs.reduce((s, run) => s + run.slice(1).reduce((t, q, i) => t + Math.hypot(q[0] - run[i][0], q[1] - run[i][1]), 0), 0);
+    h += `<div><b>${r.m} paint</b>, ${r.w} m wide, ${r.runs.length} dash(es), ${len.toFixed(1)} m painted</div>`;
+    h += `<div class="muted">generated by</div><pre>${esc(r.o)}</pre>`;
+    h += `<div class="row">` + btn("Erase this whole mark", () => { addErase(r.runs.map(run => bufferRun(run, r.w / 2 + 0.25)), "paint", r.o); })
+       + btn("Erase paint within 3 m of click", () => addErase([circle(cx, cy, 3)], "paint", r.o)) + `</div>`;
+  } else if (kind === "glyph") {
+    h += `<div><b>${r.m} carriageway marking</b> (arrow / text / triangle / zig-zag...)</div><div class="muted">generated by</div><pre>${esc(r.o)}</pre>`;
+    h += `<div class="row">` + btn("Erase this marking", () => addErase([r.hull.map(q => [q[0], q[1]])], "paint", r.o)) + `</div>`;
+  } else if (kind === "sign") {
+    const hd = (Math.atan2(r.nx, r.ny) * 180 / Math.PI + 360) % 360;
+    h += `<div><b>Sign</b> facing ${hd.toFixed(0)}&deg;, top ${r.h} m above ground</div><div class="muted">placed by</div><pre>${esc(r.o)}</pre>`;
+    h += `<div class="row">` + btn("Remove this sign", () => addErase([circle(r.x, r.y, 0.6)], "signs", r.o)) + `</div>`;
+  } else if (kind === "road") {
+    h += `<div><b>${esc(r.name || "(unnamed)")}</b> - ${r.hw}, ${r.w} m kerb to kerb${r.mph ? `, ${r.mph} mph` : ""}${r.oneway ? ", one-way" : ""}${r.lanes ? `, ${r.lanes} lane(s)` : ""}</div>`;
+    h += `<div class="muted">OSM way ${r.osm ? `<a href="https://www.openstreetmap.org/way/${r.osm}" target="_blank">${r.osm}</a>` : "-"}. If the yellow band does not match the kerbs in the photo, add a note saying what is wrong.</div>`;
+  } else if (kind.startsWith("ov:")) {
+    const k = kind.slice(3);
+    h += `<div><b>My fix: ${k}</b></div><pre>${esc(JSON.stringify(Object.assign({}, r, { poly: r.poly ? `${r.poly.length} points` : undefined, pts: r.pts ? `${r.pts.length} points` : undefined }), null, 1))}</pre>`;
+    h += `<div class="row">` + btn("Delete this fix", () => { OVD[k] = OVD[k].filter(e => e !== r); save(); box.innerHTML = "<h2>Selected</h2>"; });
+    if (k === "notes") h += btn(r.done ? "Reopen" : "Mark done", () => { r.done = !r.done; save(); });
+    h += `</div>`;
+  }
+  h += `<div class="muted">at ${cx}, ${cy}</div>`;
+  box.innerHTML = h;
+}
+function addErase(polys, what, note) {
+  for (const poly of polys) OVD.erase.push({ id: uid(), poly, what, note: note ? note.slice(0, 120) : "" });
+  save();
+}
+
+// ------------------------------------------------------------------ tools
+const HINTS = {
+  select: "Click anything to inspect it. Drag to pan, scroll to zoom.",
+  erase: "Click points round the area to erase, <span class=kbd>Enter</span> or double-click to finish, <span class=kbd>Esc</span> to cancel.",
+  paint: "Click along the line (follow the paint in the photo), <span class=kbd>Enter</span> or double-click to finish. Draw lines in the direction of travel for one-sided styles.",
+  sign: "Click where the post stands, then click a second point in the direction the sign FACE points (towards the traffic that reads it).",
+  note: "Click the spot, then type what is wrong. Notes are for things I should fix by hand (road shape, missing junction...).",
+};
+function setTool(t) {
+  tool = t; draft = []; groups.draft.clearLayers();
+  document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === t));
+  $("eraseOpts").style.display = t === "erase" ? "" : "none";
+  $("paintOpts").style.display = t === "paint" ? "" : "none";
+  $("signOpts").style.display = t === "sign" ? "" : "none";
+  $("hint").innerHTML = HINTS[t];
+  map.getContainer().style.cursor = t === "select" ? "" : "crosshair";
+}
+document.querySelectorAll("[data-tool]").forEach(b => b.onclick = () => setTool(b.dataset.tool));
+function drawDraft() {
+  groups.draft.clearLayers();
+  if (!draft.length) return;
+  const lls = draft.map(q => LL(q[0], q[1]));
+  groups.draft.addLayer(tool === "erase" ? L.polygon(lls, { color: "#ff4d4d", weight: 2, fillOpacity: 0.1 })
+                                         : L.polyline(lls, { color: "#c76bff", weight: 3 }));
+  lls.forEach(ll => groups.draft.addLayer(L.circleMarker(ll, { radius: 3, color: "#fff", weight: 1 })));
+}
+function finish() {
+  if (tool === "erase" && draft.length >= 3) { OVD.erase.push({ id: uid(), poly: draft, what: $("eraseWhat").value, note: "" }); save(); }
+  if (tool === "paint" && draft.length >= 2) { OVD.paint.push({ id: uid(), pts: draft, style: $("paintStyle").value, note: "" }); save(); }
+  draft = []; drawDraft();
+}
+map.on("click", e => {
+  const q = P(e.latlng);
+  if (tool === "erase" || tool === "paint") { draft.push(q); drawDraft(); }
+  else if (tool === "sign") {
+    draft.push(q); drawDraft();
+    if (draft.length === 2) {
+      const [a, b] = draft, hd = (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI + 360) % 360;
+      OVD.signs.push({ id: uid(), x: a[0], y: a[1], heading: +hd.toFixed(1), face: $("signFace").value, note: "" });
+      draft = []; drawDraft(); save();
+    }
+  } else if (tool === "note") {
+    const text = window.prompt("What is wrong here?");
+    if (text) { OVD.notes.push({ id: uid(), x: q[0], y: q[1], text, done: false }); save(); }
+  }
+});
+map.on("dblclick", e => { if (tool === "erase" || tool === "paint") { draft.pop(); finish(); } });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "Enter") finish();
+  if (e.key === "Escape") { draft = []; drawDraft(); }
+  if (e.key === "Backspace") { draft.pop(); drawDraft(); }
+});
+map.on("mousemove", e => { const [x, y] = P(e.latlng); $("coords").textContent = `level ${x.toFixed(1)}, ${y.toFixed(1)}  |  BNG E${(x + 558500).toFixed(0)} N${(y + 142600).toFixed(0)}  |  square ${Math.floor(x / T)}_${Math.floor(y / T)}`; });
+
+$("markTile").onclick = () => {
+  const c = map.getCenter(), k = `${Math.floor(c.lng / T)}_${Math.floor(c.lat / T)}`;
+  const i = OVD.reviewed.indexOf(k);
+  if (i >= 0) OVD.reviewed.splice(i, 1); else OVD.reviewed.push(k);
+  save();
+};
+const toggle = (id, g) => $(id).onchange = () => $(id).checked ? g.addTo(map) : g.remove();
+toggle("lyPaint", groups.paint); toggle("lySigns", groups.signs); toggle("lyRoads", groups.roads); toggle("lyOv", groups.ov);
+let parkLoaded = false;
+$("lyPark").addEventListener("change", () => {
+  if (!$("lyPark").checked || parkLoaded) return;
+  parkLoaded = true;
+  fetch("/api/parking").then(r => r.json()).then(spots => {
+    for (const s of spots) {                     // s = [x, y, fx, fy]: centre + facing
+      const [x, y, fx, fy] = s, rx = fy, ry = -fx;
+      const c = [[-1.1, -2.4], [1.1, -2.4], [1.1, 2.4], [-1.1, 2.4]].map(([u, v]) => LL(x + rx * u + fx * v, y + ry * u + fy * v));
+      groups.park.addLayer(L.polygon(c, { renderer: canvas, color: "#ff5c8a", weight: 1, fillOpacity: 0.35, interactive: false }));
+    }
+    $("status").textContent = `${spots.length} parking spots from the last build`;
+  });
+});
+$("trueCol").onchange = restyle;
+$("lidarBg").onchange = () => { sat.forEach(l => groups.sat.removeLayer(l)); sat.clear(); refresh(); };
+$("photoOp").oninput = () => sat.forEach(l => l.setOpacity($("photoOp").value / 100));
+$("search").onchange = () => {
+  const v = $("search").value.trim(), m = v.match(/^(-?[\d.]+)\s*,\s*(-?[\d.]+)$/);
+  if (m) return map.setView(LL(+m[1], +m[2]), 2);
+  const p = META.names[v]; if (p) map.setView(LL(p[0], p[1]), 1.5);
+};
+map.on("moveend", refresh);
+map.on("zoomend", restyle);
+
+Promise.all([fetch("/api/meta").then(r => r.json()), fetch("/api/overrides").then(r => r.json())]).then(([m, o]) => {
+  META = m; OVD = o;
+  $("names").innerHTML = Object.keys(m.names).map(n => `<option value="${esc(n)}">`).join("");
+  $("paintStyle").innerHTML = m.styles.map(s => `<option>${s}</option>`).join("");
+  $("signFace").innerHTML = m.faces.map(s => `<option>${s}</option>`).join("");
+  $("status").textContent = `build data from ${m.built}`;
+  if (m.lidar) $("lidarLbl").style.display = "";
+  setTool("select"); loadHash(); drawOverrides(); refresh();
+});
+</script>
+</body>
+</html>

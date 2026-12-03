@@ -19,6 +19,7 @@ import uk_road
 import walkways
 import streetscape
 import furniture
+import parking_sites
 import uk_signs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1396,6 +1397,41 @@ def hatched_centres():
         if len(sub) >= 2:
             out.append({"way": w["id"], "pts": sub, "width": e.get("width", 1.5)})
     return out
+
+
+def dump_review(pieces):
+    """Everything painted / placed (uk_road.REVIEW) + the road pieces, per 500 m tile, for review/serve.py."""
+    out = os.path.join(GRIDS, "review" if CLIP is None else "review_clip")   # clipped builds keep the full data
+    os.makedirs(out, exist_ok=True)
+    for fn in os.listdir(out):
+        if fn.startswith("t_"):
+            os.remove(os.path.join(out, fn))
+    tiles_ = defaultdict(lambda: {"paint": [], "glyph": [], "sign": [], "road": []})
+
+    def key(x, y):
+        return f"{int(math.floor(x / 500))}_{int(math.floor(y / 500))}"
+    R = uk_road.REVIEW
+    for r in R["paint"]:
+        q = r["runs"][0][0]
+        tiles_[key(*q)]["paint"].append(r)
+    for r in R["glyph"]:
+        if r["hull"]:
+            tiles_[key(*r["hull"][0])]["glyph"].append(r)
+    for r in R["sign"]:
+        tiles_[key(r["x"], r["y"])]["sign"].append(r)
+    for p in pieces:
+        if not p.drivable or len(p.pts) < 2:
+            continue
+        t = p.tags
+        rec = {"pts": [(round(x, 1), round(y, 1)) for x, y in p.pts], "w": round(p.width, 2), "hw": p.hw,
+               "name": t.get("name") or t.get("ref") or "", "mph": getattr(p, "mph", None),
+               "oneway": bool(p.oneway), "lanes": getattr(p, "lf", None), "osm": getattr(p, "way", None),
+               "urban": bool(getattr(p, "urban", False))}
+        tiles_[key(*p.pts[len(p.pts) // 2])]["road"].append(rec)
+    for k, v in tiles_.items():
+        json.dump(v, open(os.path.join(out, f"t_{k}.json"), "w"), separators=(",", ":"))
+    print(f"  review data: {len(tiles_)} tiles, {len(R['paint'])} paint, {len(R['glyph'])} glyphs, "
+          f"{len(R['sign'])} signs -> {out}")
 
 
 def paint_mesh(tiles, pts, width, z_of, mat="tw_paint_white", pattern=None, step=1.0):
@@ -3476,6 +3512,7 @@ def main():
         mk=lambda x, y, w, zf: [rnd(x), rnd(y), rnd(zf(x, y)), w],
         signmat={k: "tw_sign_" + k for k in ("white", "red", "black", "blue", "yellow", "green")}))
     json.dump(sign_log, open(os.path.join(HERE, "signs_debug.json"), "w"))
+    dump_review(pieces)
     print("  " + ", ".join(f"{k} {int(v)}" for k, v in sorted(stats.items()) if any(
         w in k for w in ("give_way", "stop_lines", "triangle", "zebra", "arrows", "road_text", "roundel", "signs",
                          "calming", "hazard", "centre_line", "lane_line", "beacon", "mini"))))
@@ -3929,6 +3966,13 @@ def main():
     write_items(os.path.join(MG, "CameraBookmarks", "items.level.json"), [])
     write_items(os.path.join(MG, "traffic_signals", "items.level.json"), sig_statics)
     write_json(os.path.join(L, "signals.json"), sig_json)
+    # ---- kerbside parking spots for the game's parked-traffic system (parking_sites.py)
+    sites = parking_sites.build_sites(pieces, ends_at, hs, uk_road.REVIEW, os.path.join(GRIDS, "parking_obs.json"),
+                                      offset_line, stats, inb)
+    if sites:
+        write_json(os.path.join(L, "city.sites.json"), sites, indent=None)
+        print(f"  parking: {len(sites['parkingSpots'])} kerbside spots (photo {stats['parking_spots_photo']}, "
+              f"OSM {stats['parking_spots_osm']}, {stats['parking_spots_blocked']} blocked by junctions/lines)")
 
     # ---- spawn points, in the left-hand lane of the nearest proper road
     drv_idx = SegIndex(cell=64.0)
