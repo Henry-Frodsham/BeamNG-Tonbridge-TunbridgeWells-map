@@ -157,7 +157,7 @@ def resolve_speeds(pieces, mly, speed_limit, stats):
 
 
 # ============================================================================== mesh helpers
-def ground(ctx, tris, ox, oy, tx, ty, z_of, mat, lift=0.03):
+def ground(ctx, tris, ox, oy, tx, ty, z_of, mat, lift=0.045):
     """Lay carriageway-glyph triangles (x across to the right, y along travel) on the road surface."""
     if not tris:
         return
@@ -171,7 +171,7 @@ def ground(ctx, tris, ox, oy, tx, ty, z_of, mat, lift=0.03):
         mesh.poly(mat, P, [(q[0] * 0.5, q[1] * 0.5) for q in P], (0, 0, 1))
 
 
-def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.025, phase=0.0, step=1.0):
+def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1.0):
     """Paint a (dashed) line along a world polyline. pattern = (mark, gap) or None for continuous."""
     if len(pts) < 2:
         return 0.0
@@ -400,7 +400,7 @@ def build(ctx):
         if n in ctx.nodepos and ctx.inb(*ctx.nodepos[n]):
             x, y = ctx.nodepos[n]
             r = 1.6
-            ground(ctx, U.disc_tris(0, 0, r, 24), x, y, 1.0, 0.0, ctx.hs, W, lift=0.04)
+            ground(ctx, U.disc_tris(0, 0, r, 24), x, y, 1.0, 0.0, ctx.hs, W, lift=0.05)
             st["mini_roundabouts"] += 1
 
     def dir_at_node(p, at_end):
@@ -528,8 +528,12 @@ def build(ctx):
         ux, uy = piece_dir(p, cx, cy)
         lx, ly = -uy, ux
         hw = p.width / 2 - 0.2
-        ctx.groups["markings"].append(ctx.decal("markings", "tw_zebra", [ctx.mk(cx - lx * hw, cy - ly * hw, 2.6, p.zf),
-                                                                         ctx.mk(cx + lx * hw, cy + ly * hw, 2.6, p.zf)], 23, 5))
+        # zebra stripes (TSRGD 1001.2) as paint meshes: 0.6 m stripes / 0.6 m gaps across the road, 2.6 m deep
+        k = -hw + 0.3
+        while k <= hw - 0.3 + 1e-6:
+            paint_line(ctx, [(cx + lx * k - ux * 1.3, cy + ly * k - uy * 1.3), (cx + lx * k + ux * 1.3, cy + ly * k + uy * 1.3)],
+                       0.6, None, p.zf, W, step=0.5)
+            k += 1.2
         for sgn in (1, -1):                              # each approach: give way line 1001.1 + zig-zags 1001.3
             tx, ty = ux * sgn, uy * sgn                  # pointing away from the crossing on this side
             gx, gy = cx + tx * 2.4, cy + ty * 2.4
@@ -1210,9 +1214,7 @@ def carpark_bays(ctx, W):
                 pg = pg.buffer(0)
             if pg.area > 150:
                 polys.append(pg.buffer(-0.3))
-    if not polys:
-        return
-    tree = STRtree(polys)
+    tree = STRtree(polys) if polys else None
     zf = ctx.hs
     for p in ctx.pieces:
         if p.hw != "service" or p.tags.get("service") != "parking_aisle" or not p.drivable:
@@ -1221,10 +1223,8 @@ def carpark_bays(ctx, W):
         if len(rs) < 10:
             continue
         mid = rs[len(rs) // 2]
-        cand = [polys[i] for i in tree.query(Point(mid)) if polys[i].contains(Point(mid))]
-        if not cand:
-            continue
-        pg = cand[0]
+        cand = [polys[i] for i in tree.query(Point(mid)) if polys[i].contains(Point(mid))] if tree is not None else []
+        pg = cand[0] if cand else None            # aisles outside a mapped car-park outline get bays too
         ns = ctx.normals(rs)
         L = ctx.polyline_len(rs)
         acc, nxt = 0.0, 5.0
@@ -1240,7 +1240,7 @@ def carpark_bays(ctx, W):
             for sgn in (1, -1):
                 a = (x + sgn * nx * (p.width / 2 + 0.1), y + sgn * ny * (p.width / 2 + 0.1))
                 b = (x + sgn * nx * (p.width / 2 + 4.8), y + sgn * ny * (p.width / 2 + 4.8))
-                if not (pg.contains(Point(a)) and pg.contains(Point(b))):
+                if pg is not None and not (pg.contains(Point(a)) and pg.contains(Point(b))):
                     continue
                 if ctx.carriage.inside(b[0], b[1], 0.2, exclude=p.idx) or ctx.mask_at(ctx.bld, *b):
                     continue

@@ -213,9 +213,11 @@ def build_boundaries(c, parcels):
         L = math.hypot(q[0] - p[0], q[1] - p[1])
         n = max(2, int(L // 1.0) + 1)
         samples = [(p[0] + (q[0] - p[0]) * k / (n - 1), p[1] + (q[1] - p[1]) * k / (n - 1)) for k in range(n)]
-        keep, cls_h, cls_s, front = [], [], [], []
+        keep, cls_h, cls_s, front, pav = [], [], [], [], []
+        paved = getattr(c, "paved", None)
         for x, y in samples:
             j, i = c.px_index(x, y)
+            pav.append(bool(paved[j, i]) if paved is not None else False)
             rd = road_dist(x, y)
             ok = rd > 0.5 and not c.bld[j, i] and not c.water[j, i] and not c.rail[j, i] and not c.path_mask[j, i]
             keep.append(ok)
@@ -236,6 +238,9 @@ def build_boundaries(c, parcels):
                 hf = sum(cls_h[k:k1]) / (k1 - k)
                 sf = sum(cls_s[k:k1]) / (k1 - k)
                 seg = (run[0], run[-1])
+                if sum(pav[k:k1]) / (k1 - k) > 0.5 and hf <= 0.6 and sf <= 0.5:
+                    k = k1                       # across a car park / yard: only boundaries the LIDAR can see
+                    continue
                 if hf > 0.6:
                     hh = sorted(c.chm_mx[c.px_index(*pt)] for pt in run)[len(run) // 2]
                     hedge_segs.append((seg, min(max(hh, 1.2), 2.6)))

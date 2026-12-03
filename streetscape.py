@@ -196,8 +196,11 @@ def build(c):
         kerbline = carr.buffer(2.5, join_style="round").buffer(-2.5, join_style="round").intersection(work)
         deck_u = unary_union(decks) if decks else None
         lvl_u = unary_union(level) if level else None
-        # junction corner fills (asphalt), inside this tile only
-        fill = kerbline.difference(carr)
+        # carriageway surface as a mesh: the whole kerb-to-kerb area plus the junction corner fills. Many DecalRoads
+        # (mostly residential/service streets) silently fail to generate in-game and showed the blocky terrain
+        # texture instead of tarmac (in-game audit 2026-12); the mesh guarantees a road surface, and the decals
+        # (markings, wear, the road decals that do render) still project onto it (d tiles are decal-receiving).
+        fill = kerbline
         if deck_u is not None:
             fill = fill.difference(deck_u)
         fill = fill.intersection(tb)
@@ -205,8 +208,8 @@ def build(c):
         if not fill.is_empty:
             for g in getattr(fill, "geoms", [fill]):
                 if isinstance(g, Polygon) and g.area > 0.3:
-                    st["kerb_radius_fill_m2"] += g.area
-                    _tri_mesh(meshd, ox, oy, g, c.hs, 0.01, "tw_asphalt_fill", 3.0)
+                    st["carriageway_mesh_m2"] += g.area
+                    _tri_mesh(meshd, ox, oy, g, c.hs, 0.006, "tw_asphalt_fill", 4.0, uvs=0.125)   # below the paint meshes (lift >= 0.04)
         if not bands:
             continue
         # extended town-centre reach only where ONE road owns the space: where the wide bands of different roads

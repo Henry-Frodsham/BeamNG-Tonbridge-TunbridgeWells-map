@@ -82,6 +82,8 @@ ranks candidate junctions). See `docs/DATA_SOURCES.md`.
 | `render_top.py X Y HALF out.png` | top-down render of an area (roads, markings, signs with facing arrows, buildings, fences) |
 | `sat_fetch.py`, `sat_qa.py` | compare the build with aerial photos (analysis only): ranked hotspots, and `crop` to draw the map over the photo |
 | `nearest_way.py X Y` | OpenStreetMap roads and tags near a map point |
+| `game_capture.py` | top-down renders from inside BeamNG (launches the game with `tools/beamng_capture`), side by side with the aerial photo |
+| `game_colours.py`, `building_gaps.py` | surface colours in-game vs photo; LIDAR roofs missing from the build |
 
 ## Data sources and attribution
 

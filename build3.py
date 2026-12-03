@@ -1350,8 +1350,7 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats):
                 e0 = -(p.width / 2 - 0.2) if p.oneway else 0.15
                 e1 = p.width / 2 - 0.2
                 pa_, pb_ = (a["x"] + lx * e0, a["y"] + ly * e0), (a["x"] + lx * e1, a["y"] + ly * e1)
-                markings.append(decal("markings", "tw_line_white",
-                                      [[rnd(q[0]), rnd(q[1]), rnd(p.zf(*q)), 0.3] for q in (pa_, pb_)], 22, 1.2))
+                paint_mesh(tiles, [pa_, pb_], 0.3, p.zf, step=0.5)
                 stats["signal_approaches"] += 1
         if len(phases) == 1 and not shuttle:
             cid = controller("ped", 12.0, dummy=True)       # pedestrian stage: everything red
@@ -1397,6 +1396,12 @@ def hatched_centres():
         if len(sub) >= 2:
             out.append({"way": w["id"], "pts": sub, "width": e.get("width", 1.5)})
     return out
+
+
+def paint_mesh(tiles, pts, width, z_of, mat="tw_paint_white", pattern=None, step=1.0):
+    """Road paint as a mesh strip (v tiles). DecalRoad markings don't draw over the carriageway mesh."""
+    ctx = uk_road.Ctx(tiles=tiles, resample=resample, normals=normals)
+    return uk_road.paint_line(ctx, pts, width, pattern, z_of, mat, step=step)
 
 
 def runs_where(pts, keep):
@@ -1449,13 +1454,17 @@ def static_materials():
     add(pbr("tw_sandstone", f"{T}/brick/stone_brick_irregular", "t_stone_brick_irregular", tint=(1.0, 0.92, 0.78)))
     add(pbr("tw_concrete", f"{T}/concrete/concrete_plain", "t_concrete_plain"))
     add(pbr("tw_cladding", f"{T}/metal/m_metal_wall_corrugate", "t_metal_wall_corrugated", tint=(0.75, 0.78, 0.8)))
-    add(pbr("tw_tilehang", f"{T}/tile/rooftiles", "t_rooftiles", tint=(0.95, 0.7, 0.6)))
-    add(pbr("tw_roof_slate", f"{T}/roofing/t_slate_rooftiles_01", "t_slate_rooftiles_01", has_ao=False))
-    add(pbr("tw_roof_tiles", f"{T}/tile/rooftiles", "t_rooftiles"))
-    add(pbr("tw_roof_tiles_brown", f"{T}/tile/rooftiles", "t_rooftiles", tint=(0.7, 0.55, 0.5)))
-    add(pbr("tw_roof_flat", f"{T}/roofing/asphalt_roof", "t_asphalt_roof"))
-    add(pbr("tw_pavement", f"{T}/concrete/sidewalk1", "t_sidewalk1"))
-    add(pbr("tw_kerb", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.85, 0.85, 0.82)))
+    add(pbr("tw_tilehang", f"{T}/tile/rooftiles", "t_rooftiles", tint=(0.55, 0.35, 0.29)))   # Kent tile-hanging: weathered red-brown
+    add(pbr("tw_roof_slate", f"{T}/roofing/t_slate_rooftiles_01", "t_slate_rooftiles_01", has_ao=False, tint=(1.1, 1.1, 1.14)))
+    # the vanilla rooftile texture is a near-white greyscale meant to be tinted (untinted it rendered almost white from
+    # above, in-game audit 2026-12): Kent clay peg tiles, weathered orange-red / brown
+    add(pbr("tw_roof_tiles", f"{T}/tile/rooftiles", "t_rooftiles", tint=(0.60, 0.50, 0.40)))
+    add(pbr("tw_roof_tiles_brown", f"{T}/tile/rooftiles", "t_rooftiles", tint=(0.47, 0.38, 0.32)))
+    add(pbr("tw_roof_flat", f"{T}/roofing/asphalt_roof", "t_asphalt_roof", tint=(1.05, 1.05, 1.08)))
+    # footways here are grey tarmac / weathered slabs, as dark as the road in the aerial photos (the untinted concrete
+    # texture rendered near-white, in-game audit 2026-12)
+    add(pbr("tw_pavement", f"{T}/concrete/sidewalk1", "t_sidewalk1", tint=(0.47, 0.465, 0.455)))
+    add(pbr("tw_kerb", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.68, 0.68, 0.66)))
     add(pbr("tw_deck", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.33, 0.33, 0.35)))
     add(pbr("tw_ballast", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.42, 0.38, 0.33)))
     add(pbr("tw_platform", f"{T}/concrete/sidewalk1", "t_sidewalk1", tint=(0.9, 0.9, 0.88)))
@@ -1477,7 +1486,8 @@ def static_materials():
     A2_ = "/assets/materials/decalroad/asphalt/m_asphalt_02"
     add({"name": "tw_asphalt_fill", "mapTo": "tw_asphalt_fill", "class": "Material", "persistentId": pid(), "version": 1.5,
          "Stages": [{"baseColorMap": f"{A2_}/t_road_asphalt1_b.color.png", "normalMap": f"{A2_}/t_road_asphalt1_nm.normal.png",
-                     "roughnessMap": f"{A2_}/t_asphalt1_r.data.png", "ambientOcclusionMap": f"{A2_}/t_road_asphalt1_ao.data.png"},
+                     "roughnessMap": f"{A2_}/t_asphalt1_r.data.png", "ambientOcclusionMap": f"{A2_}/t_road_asphalt1_ao.data.png",
+                     "baseColorFactor": [0.66, 0.68, 0.74, 1]},
                     {}, {}, {}], "annotation": "ASPHALT", "groundType": "ASPHALT"})
     add(pbr("tw_furn_red", f"{T}/concrete/concrete_painted", "t_concrete_painted", tint=(0.62, 0.02, 0.03), has_ao=False, nm=False))
     add(pbr("tw_furn_green", f"{T}/metal/metal_galvanized", "t_metal_galvanized_01", has_ao=False, nm=False, rough=False,
@@ -1542,18 +1552,21 @@ def road_materials():
                                    ("tw_cracks", "asphalt/m_asphalt_cracks", "t_asphalt_cracks_02"),
                                    ("tw_edge_break", "asphalt/m_asphalt_damage_edge", "t_asphalt_damage_edge"))]
     return {m["name"]: m for m in wear + [
-        road("tw_asphalt_main", {"ambientOcclusionMap": f"{A1}/t_asphalt_variation_01_ao.data.png",
-                                 "baseColorMap": f"{A1}/t_asphalt_variation_01_b.color.png",
-                                 "normalMap": f"{A1}/t_asphalt_variation_01_nm.normal.png",
-                                 "roughnessMap": f"{A1}/t_asphalt_variation_01_r.data.png",
-                                 "opacityMap": f"{A1}/t_asphalt_variation_01_o.data.png",
-                                 "baseColorFactor": [0.72, 0.72, 0.72, 1]}),
+        # main + residential: the full m_asphalt_02 road texture (opaque) tinted from its beige to neutral grey
+        # tarmac (in-game audit 2026-12: beige read as a sandy track; the variation_01 set is an overlay, ~90 %
+        # transparent, which left every A/B road showing the terrain texture)
+        road("tw_asphalt_main", {"ambientOcclusionMap": f"{A2}/t_road_asphalt1_ao.data.png",
+                                 "baseColorMap": f"{A2}/t_road_asphalt1_b.color.png",
+                                 "normalMap": f"{A2}/t_road_asphalt1_nm.normal.png",
+                                 "roughnessMap": f"{A2}/t_asphalt1_r.data.png",
+                                 "opacityMap": f"{A2}/t_road_asphalt2_o.data.png",
+                                 "baseColorFactor": [0.60, 0.62, 0.68, 1]}),
         road("tw_asphalt_res", {"ambientOcclusionMap": f"{A2}/t_road_asphalt1_ao.data.png",
                                 "baseColorMap": f"{A2}/t_road_asphalt1_b.color.png",
                                 "normalMap": f"{A2}/t_road_asphalt1_nm.normal.png",
                                 "roughnessMap": f"{A2}/t_asphalt1_r.data.png",
                                 "opacityMap": f"{A2}/t_road_asphalt2_o.data.png",
-                                "baseColorFactor": [0.8, 0.8, 0.8, 1]}),
+                                "baseColorFactor": [0.68, 0.70, 0.76, 1]}),
         road("tw_paving", {"ambientOcclusionMap": f"{D}/concrete/street_concrete1/t_street_concrete_ao.data.png",
                            "baseColorMap": f"{D}/concrete/street_concrete1/t_street_concrete_b.color.png",
                            "normalMap": f"{D}/concrete/street_concrete1/t_street_concrete_nm.normal.png",
@@ -1800,6 +1813,10 @@ def choose_style(t, area, key, cx, cy, dens, lid=None):
     s.lidar = False
     if lid and lid.get("ok") and s.kind != "small":
         s.lidar = True
+        # LIDAR-found houses are traced from the roof pixels (> 2.8 m), so their outline has no eaves and the
+        # roof reads as flat; a house-sized blob that tall is a pitched-roof house (grey slabs in-game, audit 2026-12)
+        if lid["flat"] and t.get("source") == "lidar" and s.kind == "house" and 30 <= area <= 260 and lid["top"] >= 5.0:
+            lid = dict(lid, flat=False, eave=max(2.4, lid["top"] - 2.6))
         if lid["flat"]:
             if not rs_:
                 s.rooftype = "flat"
@@ -1909,7 +1926,7 @@ def detect_buildings(G, exclude, woods):
             continue
         m = lab[sl] == k
         npx = int(m.sum())
-        if npx < 10 or npx > 1500:
+        if npx < 10 or npx > 6000:                 # up to 2.4 ha: warehouses / retail sheds (were capped at 0.6 ha)
             continue
         # roofs: low vegetation signal and moderate roughness (validated against mapped OSM buildings:
         # blobs passing these tests have the same size/height/shape statistics as real mapped roofs)
@@ -1944,7 +1961,12 @@ def detect_buildings(G, exclude, woods):
                 best = (ar, ex, ey, u.min(), u.max(), v.min(), v.max())
         ar, ex, ey, u0, u1, v0, v1 = best
         if ar / npx > 1.8:
-            continue
+            # L-shaped / joined roofs: keep them as a traced outline when the blob is compact (solid against its
+            # convex hull); a ragged blob is a tree crown (in-game audit 2026-12: houses round TW Common were dropped)
+            from scipy.spatial import ConvexHull as _CH
+            need = 0.45 if (vmean < 0.4 and cmed < 2.5) else 0.62      # clean flat roofs: complexes, L/T plans
+            if npx / max(_CH(pts).volume, 1e-6) < need or vmean > 1.0:      # solidity in px / px^2
+                continue
         if ar / npx < 1.33:
             ring_px = [ex * u0 + ey * v0, ex * u1 + ey * v0, ex * u1 + ey * v1, ex * u0 + ey * v1]
         else:
@@ -2431,13 +2453,14 @@ def write_png(path, img):
 # ----------------------------------------------------------------------------- main
 LANDUSE = {
     ("landuse", "forest"): L_FOREST, ("natural", "wood"): L_FOREST, ("natural", "scrub"): L_FOREST,
-    ("natural", "heath"): L_FIELD, ("natural", "grassland"): L_FIELD,
+    # commons, heath and rough grassland are grass, not the brown crop-field texture (TW / Southborough Commons rendered
+    # as ploughed fields, in-game audit 2026-12)
     ("landuse", "industrial"): L_CONCRETE, ("landuse", "retail"): L_CONCRETE,
     ("landuse", "commercial"): L_CONCRETE, ("landuse", "railway"): L_GRAVEL,
     ("landuse", "construction"): L_MUD, ("landuse", "brownfield"): L_MUD, ("landuse", "quarry"): L_GRAVEL,
     ("landuse", "farmyard"): L_MUD, ("landuse", "allotments"): L_MUD,
-    ("landuse", "farmland"): L_FIELD, ("landuse", "meadow"): L_FIELD, ("landuse", "orchard"): L_FIELD,
-    ("leisure", "golf_course"): L_FIELD, ("leisure", "common"): L_FIELD,
+    ("landuse", "farmland"): L_FIELD, ("landuse", "orchard"): L_FIELD,
+    ("leisure", "golf_course"): L_GRASS,
     ("amenity", "parking"): L_ASPHALT,
 }
 PARKISH = {("leisure", "park"), ("leisure", "common"), ("leisure", "recreation_ground"), ("landuse", "cemetery"),
@@ -3240,6 +3263,9 @@ def main():
     layer[canopy] = L_FOREST
     for _, ring, val in sorted(lu_items, key=lambda it: -it[0]):
         fill_polygon(layer, ring, val)
+    # woodland the LIDAR sees wins over soft land-use (commons, parks, farmland): TW and Southborough Commons are
+    # mostly woods but rendered as open field (in-game audit 2026-12)
+    layer[canopy & ((layer == L_GRASS) | (layer == L_FIELD))] = L_FOREST
     layer[water_mask.astype(bool)] = L_MUD
     rail_mask = np.zeros((TER_SIZE, TER_SIZE), dtype=bool)
     for pts, deck in rails:
@@ -3247,6 +3273,11 @@ def main():
         if deck is None:
             fill_thick_line(layer, pts, 5.0, L_GRAVEL)
     road_mask = np.zeros((TER_SIZE, TER_SIZE), dtype=np.uint8)
+    # car parks: the bays either side of every parking aisle are tarmac (OSM car-park outlines are often partial,
+    # so half of many car parks rendered as lawn, in-game audit 2026-12)
+    for p in pieces:
+        if p.hw == "service" and p.tags.get("service") == "parking_aisle" and p.deck is None:
+            fill_thick_line(layer, p.pts, p.width + 2 * 5.2, L_ASPHALT)
     for p in pieces:
         pave = p.pw if (p.pave_l or p.pave_r) else 0.0
         fill_thick_line(road_mask, p.pts, p.width + 2 * pave + 1.5, 1)
@@ -3255,14 +3286,14 @@ def main():
         v = L_GRAVEL if p.mat == "tw_dirt_road" else (L_CONCRETE if p.mat == "tw_paving" else L_ASPHALT)
         if pave:
             fill_thick_line(layer, p.pts, p.width + 2 * pave + 0.5, L_CONCRETE)
-        fill_thick_line(layer, p.pts, p.width + 0.6, v)
+        fill_thick_line(layer, p.pts, max(p.width - 0.8, 2.0) if v == L_ASPHALT else p.width + 0.6, v)
     bld_mask = np.zeros((TER_SIZE, TER_SIZE), dtype=np.uint8)
     for ring, _, _ in brings:
         fill_polygon(bld_mask, ring, 1)
 
     # ---- buildings the LIDAR sees that OSM hasn't mapped yet
     print("buildings: LIDAR detection of unmapped buildings...")
-    excl = dilate(bld_mask, 2).astype(bool) | road_mask.astype(bool) | rail_mask | water_mask.astype(bool)
+    excl = dilate(bld_mask, 1).astype(bool) | road_mask.astype(bool) | rail_mask | water_mask.astype(bool)
     found = detect_buildings(G, excl, layer == L_FOREST)
     for k, ring in enumerate(found):
         brings.append((ring, {"building": "yes", "source": "lidar"}, f"lidar{k}"))
@@ -3387,7 +3418,7 @@ def main():
                 ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
                 keep = [not carriage.inside(x, y, 0.1, exclude=p.idx) for x, y in ln]
                 for run in runs_where(ln, keep):
-                    groups["markings"].append(decal("markings", "tw_line_white", [mk(x, y, 0.12) for x, y in run], 20, 8))
+                    paint_mesh(tiles, run, 0.12, p.zf)
         elif p.urban and p.rank >= 2 and not p.roundabout and (p.centre < 1300 or (p.rank >= 5 and p.centre < 2200)):
             # Double yellow lines. OSM parking tags win; otherwise only main roads (secondary and up) in the town
             # centre get them along their whole length, and side streets only across the 10 m junction mouths -
@@ -3416,8 +3447,8 @@ def main():
                         for (x, y), d in zip(ln, acc)]
                 for run in runs_where(ln, keep):
                     if polyline_len(run) >= 4:
-                        groups["markings"].append(decal("markings", "tw_line_yellow_double",
-                                                        [mk(x, y, 0.32) for x, y in run], 21, 4))
+                        for o_ in (-0.1, 0.1):                     # TSRGD 1018.1: two 100 mm lines
+                            paint_mesh(tiles, offset_line(run, o_), 0.1, p.zf, "tw_paint_yellow")
                         stats["yellow_lines"] += 1
     # ---- traffic signals (before give-way lines: signalised junctions get stop lines instead)
     print("roads: traffic signals...")
@@ -3672,7 +3703,8 @@ def main():
         bctx = walkways.Ctx(carriage=carriage, pieces=pieces, bld=bld_mask, water=water_mask, rail=rail_mask,
                             path_mask=path_mask, px_index=px_index, chm_mx=chm_mx, veg_mx=veg_mx, nds_mx=nds_mx, hs=hs,
                             tiles=tiles, density_at=lambda x, y: density_at(density, x, y), signed_area=signed_area,
-                            centroid=centroid, simplify=simplify, stats=stats, tufts=hedge_tufts)
+                            centroid=centroid, simplify=simplify, stats=stats, tufts=hedge_tufts,
+                            paved=(layer == L_ASPHALT) | (layer == L_CONCRETE))
         walkways.build_boundaries(bctx, parcels)
         del nds_mx
     print("  " + ", ".join(f"{k} {int(v)}" for k, v in sorted(stats.items()) if k.startswith(
@@ -3770,6 +3802,35 @@ def main():
             if not mask_at(blocked, ux, uy):
                 forest.add(pick(veg_rng, "under"), ux, uy, hs(ux, uy) - 0.1, veg_rng.uniform(0.7, 1.3), rng=veg_rng)
                 stats["understorey"] += 1
+    # canopy the tree-top detector leaves bare: continuous woodland gives one local maximum per ~250 m2, so woods and
+    # big gardens read as open grass (LIDAR canopy 24-34 % of the towns, map crowns 6-8 %, in-game audit 2026-12).
+    # Fill uncovered canopy within 45 m of a road (what a driver sees), one tree per 10 m cell that is mostly canopy.
+    FILL = float(os.environ.get("TW_TREE_FILL_M", "10"))            # grid spacing in m; 0 disables
+    if FILL > 0:
+        occ = np.zeros((TER_SIZE, TER_SIZE), bool)
+        for j, i, h, cw in zip(jj.tolist(), ii.tolist(), th.tolist(), crown.tolist()):
+            r_ = max(1, int(max(cw, 0.3 * h) / 2 / SQ))
+            occ[max(j - r_, 0):j + r_ + 1, max(i - r_, 0):i + r_ + 1] = True
+        can = (G["chm"] > 4.0) & (G["veg"] >= 1) & ~blocked & ~occ
+        near = ndimage.distance_transform_edt(~road_mask.astype(bool)) <= 45.0 / SQ
+        can &= near
+        step = max(2, int(round(FILL / SQ)))
+        fill_rng = np.random.RandomState(99)
+        for j0 in range(0, TER_SIZE, step):
+            for i0 in range(0, TER_SIZE, step):
+                blk = can[j0:j0 + step, i0:i0 + step]
+                if blk.mean() < 0.5:                                # mostly-canopy cells only
+                    continue
+                cj, ci = np.nonzero(blk)
+                k = fill_rng.randint(len(cj))
+                j, i = j0 + cj[k], i0 + ci[k]
+                h = float(G["chm"][j, i])
+                x = TER_ORIGIN + i * SQ + veg_rng.uniform(-0.8, 0.8)
+                y = TER_ORIGIN + j * SQ + veg_rng.uniform(-0.8, 0.8)
+                n, s_ = tree_for_height(veg_rng, "wood" if forest_px[j, i] else "open", h, FILL)
+                forest.add(n, x, y, hs(x, y) - 0.15, s_, rng=veg_rng)
+                stats["canopy_fill_trees"] += 1
+        del occ, can, near
     stats["forest_items"] = forest.count()
 
     # ---- terrain file
@@ -3793,7 +3854,7 @@ def main():
     maxv = totv = 0
     for (tx, ty), (mc, mv, md) in sorted(tiles.t.items()):
         ox, oy = tx * TILE + TILE / 2, ty * TILE + TILE / 2
-        for mesh, suffix, col in ((mc, "c", "Visible Mesh"), (mv, "v", "None"), (md, "d", "Visible Mesh")):
+        for mesh, suffix, col in ((mc, "c", "Visible Mesh Final"), (mv, "v", "None"), (md, "d", "Visible Mesh Final")):
             if not mesh.parts:
                 continue
             fn = f"t{tx+20:02d}_{ty+20:02d}{suffix}.dae"
