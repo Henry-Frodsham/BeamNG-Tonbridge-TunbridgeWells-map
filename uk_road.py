@@ -15,6 +15,8 @@ import json, linecache, math, os, sys
 from collections import defaultdict
 import uk_signs as U
 import overrides as OV
+import inference as INF
+from types import SimpleNamespace
 
 # everything painted / placed, for the review tool: {'paint': [...], 'glyph': [...], 'sign': [...]}
 REVIEW = {'paint': [], 'glyph': [], 'sign': []}
@@ -227,6 +229,7 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
     h = width / 2
     painted = 0.0
     runs, cur = [], []
+    last = None                                       # unrounded end of the current run
     origin = _origin()
     for k in range(len(dense) - 1):
         a, b = dense[k], dense[k + 1]
@@ -251,12 +254,13 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
             if not keep and OV.erased((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, "paint"):
                 ctx.stats["override_erased_paint_m"] += e1 - e0
                 continue
-            if cur and math.hypot(cur[-1][0] - p0[0], cur[-1][1] - p0[1]) < 1e-3:
+            if cur and last is not None and math.hypot(last[0] - p0[0], last[1] - p0[1]) < 1e-3:
                 cur.append((round(p1[0], 2), round(p1[1], 2)))
             else:
                 if len(cur) >= 2:
                     runs.append(cur)
                 cur = [(round(p0[0], 2), round(p0[1], 2)), (round(p1[0], 2), round(p1[1], 2))]
+            last = p1
             nx, ny = ns[k]
             quad = [(p0[0] - nx * h, p0[1] - ny * h), (p1[0] - nx * h, p1[1] - ny * h),
                     (p1[0] + nx * h, p1[1] + ny * h), (p0[0] + nx * h, p0[1] + ny * h)]
@@ -271,12 +275,37 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
     return painted
 
 
-def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=None, keep=False):
+def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=None, keep=False, kind=None, road=None,
+         rank=0, origin=None, fits=None):
     """Free-standing sign: face polygons on a plate facing (nx, ny), on a grey post. push = outward direction (away
     from the carriageway): the post is moved along it until it stands clear of every road and building, or the sign is
-    dropped if there is no room. Returns plate top height (None if dropped)."""
+    dropped if there is no room. Returns plate top height (None if dropped).
+    Inside build() signs are queued (ctx.sign_queue) and drawn at the end by flush_signs, which removes duplicates and
+    contradictions and stacks signs that share a spot (inference.resolve_signs); the return value is then a guess."""
     if not face:
         return gz
+    q = getattr(ctx, "sign_queue", None)
+    if q is not None and not keep:
+        if OV.erased(x, y, "signs"):
+            ctx.stats["override_erased_signs"] += 1
+            return None
+        if push is not None:
+            back_ = back if back is not None else (nx, ny)
+            r = None
+            for k in range(5):
+                r = clear_spot(ctx, x + back_[0] * 1.5 * k, y + back_[1] * 1.5 * k, push[0], push[1])
+                if r is not None:
+                    break
+            if r is None:
+                ctx.stats["signs_dropped_no_room"] += 1
+                return None
+            if r != (x, y):
+                ctx.stats["signs_moved_off_road"] += 1
+                gz = gz - ctx.hs(x, y) + ctx.hs(*r)
+                x, y = r
+        q.append({"face": face, "x": x, "y": y, "gz": gz, "nx": nx, "ny": ny, "bottom": bottom, "pole": pole,
+                  "kind": kind, "road": road, "rank": rank, "fits": fits, "origin": _origin()})
+        return gz + 2.5
     if not keep and OV.erased(x, y, "signs"):
         ctx.stats["override_erased_signs"] += 1
         return None
@@ -319,8 +348,8 @@ def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=No
     ctx.stats["signs"] += 1
     if hasattr(ctx, "sign_log"):
         ctx.sign_log.append((round(x, 2), round(y, 2), round(nx, 3), round(ny, 3)))
-    REVIEW["sign"].append({"o": _origin(), "x": round(x, 2), "y": round(y, 2), "nx": round(nx, 3), "ny": round(ny, 3),
-                           "h": round(cz + y1 - gz, 2)})
+    REVIEW["sign"].append({"o": origin or _origin(), "k": kind, "x": round(x, 2), "y": round(y, 2), "nx": round(nx, 3),
+                           "ny": round(ny, 3), "h": round(cz + y1 - gz, 2)})
     return cz + y1
 
 
@@ -333,6 +362,7 @@ def build(ctx):
     idx = PieceIndex(P)
     W, Y = "tw_paint_white", "tw_paint_yellow"
     placed_signs = []                                   # (x, y, kind) for de-duplication
+    ctx.sign_queue = []                                 # drawn by flush_signs at the end (inference.resolve_signs)
     gw_lines = []                                       # give-way line midpoints
 
     def near_sign(x, y, kinds, r):
@@ -454,6 +484,8 @@ def build(ctx):
 
     # ------------------------------------------------------------------ 2. junction control: give way / stop
     stop_nodes = {n for n, t in ctx.pt_tags.items() if t.get("highway") == "stop"}
+    if ctx.mref is not None:                            # photographed STOP: real only on a minor arm of a junction
+        stop_nodes |= INF.plausible_stops(ctx, ctx.mref, stop_nodes, junction_nodes, real_ends, st)
     mini_nodes = {n for n, t in ctx.pt_tags.items() if t.get("highway") == "mini_roundabout"}
     for n in mini_nodes:
         if n in ctx.nodepos and ctx.inb(*ctx.nodepos[n]):
@@ -510,6 +542,11 @@ def build(ctx):
             if ctx.polyline_len(p.pts) < maj_half + 3:
                 continue
             back = maj_half + 0.6 if not mini else 3.0
+            geo = None
+            if majors and not mini:                      # along the major road's kerb, where the minor meets it
+                geo = INF.giveway_geometry(ctx, p, at_end, through_line(ctx, majors, nid, p, at_end, walk))
+                if geo is not None:
+                    back = geo[0]
             pt, d = walk(p, at_end, back)
             if pt is None:
                 continue
@@ -519,6 +556,13 @@ def build(ctx):
             e1 = p.width / 2 - 0.2
             A = (pt[0] + lx * e0, pt[1] + ly * e0)
             Bp = (pt[0] + lx * e1, pt[1] + ly * e1)
+            back_dir = (ux, uy)                          # second give way line: 0.5 m further back
+            if geo is not None:
+                ab = INF.giveway_ends(pt, geo[2], (ux, uy), e0, e1)
+                if ab is not None:
+                    A, Bp = ab
+                    back_dir = (-geo[3][0], -geo[3][1])
+                    st["infer_giveway_aligned_to_kerb"] += 1
             is_stop = nid in stop_nodes
             if is_stop:                                  # 1002.1 stop line + STOP legend
                 paint_line(ctx, [A, Bp], 0.3, None, p.zf, W)
@@ -529,8 +573,8 @@ def build(ctx):
                 st["stop_lines"] += 1
             else:                                        # 1003 double broken give way line (single for mini roundabouts)
                 for k, off in enumerate((0.0, 0.5) if not mini else (0.0,)):
-                    a2 = (A[0] - ux * off, A[1] - uy * off)
-                    b2 = (Bp[0] - ux * off, Bp[1] - uy * off)
+                    a2 = (A[0] - back_dir[0] * off, A[1] - back_dir[1] * off)
+                    b2 = (Bp[0] - back_dir[0] * off, Bp[1] - back_dir[1] * off)
                     paint_line(ctx, [a2, b2], 0.2, (0.6, 0.3), p.zf, W, step=0.3)
                 st["give_way_lines"] += 1
             gw_lines.append(((A[0] + Bp[0]) / 2, (A[1] + Bp[1]) / 2))
@@ -564,7 +608,8 @@ def build(ctx):
             elif ring or major_rank >= 5:
                 face, kind = U.sign_giveway(0.75 if p.speed < 18.5 else 0.9), "giveway"
             if face and not near_sign(sx, sy, (kind,), 25.0):
-                sign(ctx, face, sx, sy, ctx.hs(sx, sy) + (0.12 if (p.pave_l or p.pave_r) else 0.0), -ux, -uy, push=(lx, ly))
+                sign(ctx, face, sx, sy, ctx.hs(sx, sy) + (0.12 if (p.pave_l or p.pave_r) else 0.0), -ux, -uy, push=(lx, ly),
+                     kind=kind, road=p, rank=5)
                 placed_signs.append((sx, sy, kind))
                 st["rule_signs_" + kind] += 1
 
@@ -688,9 +733,25 @@ def build(ctx):
             e0, e1 = (-(p.width / 2 - 0.2), p.width / 2 - 0.2) if p.oneway else (0.1, p.width / 2 - 0.2)
             A = (px + lx * e0, py + ly * e0)
             Bp = (px + lx * e1, py + ly * e1)
+            bdir = (tx, ty)
+            # line it up with the kerb of the road it gives way to (the photo position is only roughly right)
+            mj = idx.nearest(px, py, 12.0, pred=lambda q: q is not p and q.way != p.way and q.rank >= p.rank)
+            if mj is not None:
+                at_end = math.dist(p.pts[-1], mj[4]) < math.dist(p.pts[0], mj[4])
+                q_ = mj[1]
+                geo = INF.giveway_geometry(ctx, p, at_end, through_line(ctx, [q_], None, p, at_end, walk))
+                if geo is not None:
+                    pt_, d_ = walk(p, at_end, geo[0])
+                    ab = INF.giveway_ends(pt_, geo[2], d_, e0 if d_[0] * tx + d_[1] * ty > 0 else -e1,
+                                          e1 if d_[0] * tx + d_[1] * ty > 0 else -e0) if pt_ else None
+                    if ab is not None:
+                        A, Bp = ab
+                        bdir = (-geo[3][0], -geo[3][1])
+                        px, py = pt_
+                        st["infer_giveway_aligned_to_kerb"] += 1
             for off in (0.0, 0.5):
-                paint_line(ctx, [(A[0] - tx * off, A[1] - ty * off), (Bp[0] - tx * off, Bp[1] - ty * off)], 0.2, (0.6, 0.3),
-                           p.zf, W, step=0.3)
+                paint_line(ctx, [(A[0] - bdir[0] * off, A[1] - bdir[1] * off), (Bp[0] - bdir[0] * off, Bp[1] - bdir[1] * off)],
+                           0.2, (0.6, 0.3), p.zf, W, step=0.3)
             gw_lines.append((px, py))
             st["give_way_lines_from_mapillary"] += 1
 
@@ -729,6 +790,7 @@ def build(ctx):
             continue
         p, (tx, ty) = r["piece"], r["t"]
         x0, y0 = r["x"], r["y"]
+        fits = None
         # plausibility (what a real UK sign of that kind needs around it)
         if v.startswith("regulatory--maximum-speed-limit-"):
             n_ = int(v.split("limit-")[1].split("--")[0])
@@ -742,10 +804,11 @@ def build(ctx):
                 for q_, _ in ctx.ends_at.get(nd_, ()):
                     if q_.drivable:
                         ok_.add(q_.mph)
+            fits = ok_
             if n_ >= 10 and n_ not in ok_:
                 st["mly_dropped_speed_mismatch"] += 1
                 continue
-        if v in ("regulatory--no-entry--g1",) and not near_any(oneway_exits, x0, y0, 40) and r["n_img"] < 4:
+        if v in ("regulatory--no-entry--g1",) and not near_any(oneway_exits, x0, y0, 40):
             st["mly_dropped_implausible"] += 1
             continue
         if v in ("regulatory--yield--g1", "regulatory--stop--g1", "regulatory--stop--g10") and \
@@ -779,7 +842,7 @@ def build(ctx):
             if isl is None:
                 st["mly_dropped_no_island"] += 1
                 continue
-            sign(ctx, face, isl[0], isl[1], ctx.hs(*isl) + 0.12, -tx, -ty, bottom=0.6)
+            sign(ctx, face, isl[0], isl[1], ctx.hs(*isl) + 0.12, -tx, -ty, bottom=0.6, kind=v, road=p, rank=10 + r["n_img"])
             placed_signs.append((isl[0], isl[1], v))
             st["signs_from_mapillary"] += 1
             continue
@@ -793,7 +856,8 @@ def build(ctx):
         x, y = x0 + lx * s_ * off, y0 + ly * s_ * off
         if near_sign(x, y, (v,), 3.0):
             continue
-        if sign(ctx, face, x, y, ctx.hs(x, y) + (0.12 if has_pave else 0.0), -tx, -ty, push=(lx * s_, ly * s_)) is not None:
+        if sign(ctx, face, x, y, ctx.hs(x, y) + (0.12 if has_pave else 0.0), -tx, -ty, push=(lx * s_, ly * s_),
+                kind=v, road=p, rank=10 + r["n_img"], fits=fits) is not None:
             placed_signs.append((x, y, v))
             st["signs_from_mapillary"] += 1
 
@@ -816,7 +880,8 @@ def build(ctx):
         for s_ in (1, -1):
             off = p.width / 2 + 0.7
             x, y = pt[0] + lx * s_ * off, pt[1] + ly * s_ * off
-            sign(ctx, U.sign_no_entry(), x, y, ctx.hs(x, y) + 0.12, ux, uy, push=(lx * s_, ly * s_), back=(-ux, -uy))
+            sign(ctx, U.sign_no_entry(), x, y, ctx.hs(x, y) + 0.12, ux, uy, push=(lx * s_, ly * s_), back=(-ux, -uy),
+                 kind="noentry", road=p, rank=5)
         placed_signs.append((pt[0], pt[1], "noentry"))
         st["rule_signs_no_entry"] += 1
 
@@ -846,12 +911,57 @@ def build(ctx):
                 for s_ in ((1, -1) if not b.oneway or b.lf >= 1 else (1,)):
                     off = b.width / 2 + 0.8
                     x, y = pt[0] + lx * s_ * off, pt[1] + ly * s_ * off
-                    sign(ctx, face, x, y, ctx.hs(x, y), -tx, -ty, push=(lx * s_, ly * s_))
+                    sign(ctx, face, x, y, ctx.hs(x, y), -tx, -ty, push=(lx * s_, ly * s_),
+                         kind=("nsl" if b.mph >= 60 and not b.urban else f"speed:{b.mph}"), road=b, rank=5)
                 placed_signs.append((pt[0], pt[1], "speedterm"))
                 st["rule_signs_speed"] += 1
 
+    # ------------------------------------------------------------------ 7b. draw the signs: duplicates / contradictions out
+    stop_pts = [ctx.nodepos[n] for n in stop_nodes if n in ctx.nodepos]
+    flush_signs(ctx, lambda s_: any(math.hypot(s_["x"] - a, s_["y"] - b) < 35 for a, b in stop_pts))
+
     # ------------------------------------------------------------------ 8. hand corrections (data/overrides.json)
     apply_overrides(ctx, idx)
+
+
+def flush_signs(ctx, stop_ok):
+    q, ctx.sign_queue = ctx.sign_queue, None
+    tops = {}
+    for s in INF.resolve_signs(q, stop_ok, ctx.stats):
+        bottom = s["bottom"]
+        base = s.get("stack_on")
+        if base is not None and id(base) in tops:
+            bottom = tops[id(base)] - s["gz"] + 0.08         # on the same post, above the sign below
+        top = sign(ctx, s["face"], s["x"], s["y"], s["gz"], s["nx"], s["ny"], bottom=bottom, pole=s["pole"], keep=True,
+                   kind=s["kind"], origin=s["origin"])
+        if top is not None:
+            tops[id(s)] = top
+
+
+def through_line(ctx, majors, nid, p, at_end, walk):
+    """The major road at a junction as one polyline through the node (two majors chained), extended 40 m at both ends
+    so a kerb distance never wraps round a piece end. Width = the major nearest the minor road's mouth."""
+    probe, _ = walk(p, at_end, 1.0)
+    probe = probe or (p.pts[-1] if at_end else p.pts[0])
+    best = min(majors, key=lambda q: INF.proj(q.pts, *probe)[0] if len(q.pts) >= 2 else 1e9)
+    jx, jy = ctx.nodepos.get(nid, probe)
+    chain = None
+    others = [q for q in majors if q is not best and not q.roundabout]
+    if not best.roundabout and others:
+        o = min(others, key=lambda q: min(math.hypot(q.pts[0][0] - jx, q.pts[0][1] - jy), math.hypot(q.pts[-1][0] - jx, q.pts[-1][1] - jy)))
+        a = best.pts if math.dist(best.pts[-1], (jx, jy)) < math.dist(best.pts[0], (jx, jy)) else best.pts[::-1]
+        b = o.pts if math.dist(o.pts[0], (jx, jy)) < math.dist(o.pts[-1], (jx, jy)) else o.pts[::-1]
+        if math.dist(a[-1], b[0]) < 1.0:
+            chain = list(a) + list(b[1:])
+    pts = chain or list(best.pts)
+    if len(pts) >= 2:
+        (ax, ay), (bx, by) = pts[0], pts[1]
+        L = math.hypot(bx - ax, by - ay) or 1.0
+        pts.insert(0, (ax - (bx - ax) / L * 40, ay - (by - ay) / L * 40))
+        (ax, ay), (bx, by) = pts[-1], pts[-2]
+        L = math.hypot(bx - ax, by - ay) or 1.0
+        pts.append((ax - (bx - ax) / L * 40, ay - (by - ay) / L * 40))
+    return SimpleNamespace(pts=pts, width=best.width)
 
 
 def apply_overrides(ctx, idx):
@@ -1356,17 +1466,28 @@ def box_junction(ctx, bx, real_ends, mat):
         if not poly.is_valid:
             poly = poly.buffer(0)
         cx, cy = poly.centroid.x, poly.centroid.y
+        # the road the box lies along: near the centre and running with the box's long side
+        mrr = list(poly.minimum_rotated_rectangle.exterior.coords)
+        e1_, e2_ = (mrr[1][0] - mrr[0][0], mrr[1][1] - mrr[0][1]), (mrr[2][0] - mrr[1][0], mrr[2][1] - mrr[1][1])
+        ax_ = e1_ if math.hypot(*e1_) >= math.hypot(*e2_) else e2_
+        La = math.hypot(*ax_) or 1.0
+        ax_ = (ax_[0] / La, ax_[1] / La)
         main, bd = None, 1e9
         for q in ctx.pieces:
-            if not q.drivable or q.deck is not None:
+            if not q.drivable or q.deck is not None or q.hw == "pedestrian" or len(q.pts) < 2:
                 continue
-            for qx, qy in q.pts:
-                d = (qx - cx) ** 2 + (qy - cy) ** 2
-                if d < bd:
-                    bd, main = d, q
+            if not any(abs(qx - cx) < 60 and abs(qy - cy) < 60 for qx, qy in q.pts):
+                continue
+            pr = INF.proj(q.pts, cx, cy)
+            if pr is None:
+                continue
+            d = max(pr[0] - q.width / 2, 0.0) + 4.0 * (1 - abs(pr[3][0] * ax_[0] + pr[3][1] * ax_[1]))
+            if d < bd:
+                bd, main = d, q
         if main is None:
             ctx.stats["box_junctions_unmatched"] += 1
             return
+        poly = INF.fit_box(poly, main, ctx.pieces, ctx.offset_line, ctx.stats)
         _box_paint(ctx, poly, main, cx, cy, mat)
         return
     best = None
@@ -1404,6 +1525,7 @@ def box_junction(ctx, bx, real_ends, mat):
         return
     if poly.geom_type != "Polygon":
         poly = max(poly.geoms, key=lambda g: g.area)
+    poly = INF.fit_box(poly, main, ctx.pieces, ctx.offset_line, ctx.stats, snap=False)
     _box_paint(ctx, poly, main, jx, jy, mat)
 
 

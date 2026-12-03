@@ -20,6 +20,7 @@ import walkways
 import streetscape
 import furniture
 import parking_sites
+import inference
 import uk_signs
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -3414,6 +3415,7 @@ def main():
     signals = {nid for nid, t in pt_tags.items() if t.get("highway") == "traffic_signals"}
 
     zctx = [hs]
+    yellow_items = []
 
     def mk(x, y, w):
         return [rnd(x), rnd(y), rnd(zctx[0](x, y)), w]
@@ -3475,17 +3477,16 @@ def main():
                     span = ([(0.0, min(10.0, Lp))] if junc[0] else []) + ([(max(Lp - 10.0, 0.0), Lp)] if junc[1] else [])
                 if not span:
                     continue
-                ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
+                ln = offset_line(resample(p.pts, 1.0), sgn * (p.width / 2 - 0.3))
                 acc = [0.0]
                 for a_, b_ in zip(ln, ln[1:]):
                     acc.append(acc[-1] + math.dist(a_, b_))
-                keep = [not carriage.inside(x, y, 0.4, exclude=p.idx) and any(s0 <= d <= s1 for s0, s1 in span)
-                        for (x, y), d in zip(ln, acc)]
-                for run in runs_where(ln, keep):
-                    if polyline_len(run) >= 4:
-                        for o_ in (-0.1, 0.1):                     # TSRGD 1018.1: two 100 mm lines
-                            paint_mesh(tiles, offset_line(run, o_), 0.1, p.zf, "tw_paint_yellow")
-                        stats["yellow_lines"] += 1
+                yellow_items.append((p, sgn, ln, [any(s0 <= d <= s1 for s0, s1 in span) for d in acc]))
+    # gaps that make sense only: across driveways and piece joints the lines carry on (inference.py)
+    def _paint_yellow(p_, run_):
+        for o_ in (-0.1, 0.1):                     # TSRGD 1018.1: two 100 mm lines
+            paint_mesh(tiles, offset_line(run_, o_), 0.1, p_.zf, "tw_paint_yellow", step=0.5)
+    inference.yellow_lines(yellow_items, pieces, carriage, polyline_len, _paint_yellow, stats)
     # ---- traffic signals (before give-way lines: signalised junctions get stop lines instead)
     print("roads: traffic signals...")
     sig_json, sig_statics, sig_marks, sig_junctions = build_signals(pieces, ends_at, pt_tags, tiles, stats)
