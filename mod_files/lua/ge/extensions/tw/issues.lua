@@ -1,6 +1,7 @@
 -- Tunbridge Wells map: press F1 while driving to mark a map issue where you are and describe it.
 --
 -- F1 pauses the game, takes a screenshot and opens a small box: type what is wrong, Enter saves, Esc cancels.
+-- While the box is open every game key is blocked (so F1 does not close it - use Esc or Cancel).
 -- Issues go to <BeamNG user folder>/tw_issues/issues.json (+ issue_<id>.png screenshots). The review tool
 -- (python review/serve.py) imports them as notes at their map position, with the screenshot.
 
@@ -18,8 +19,12 @@ local rec = nil
 local wasPaused = false
 local textPtr = im.ArrayChar(1024, '')
 
+local MASK_OWNER = 'twIssueTyping'
+
 local function blockInput(on)
-  -- while typing, no key may drive the car, move the camera or open menus
+  -- while typing, no key may drive the car, move the camera or open menus. Filtering action names is not enough:
+  -- vehicle actions (ignition, clutch, gears...) live in the vehicle's own action maps, so every action map is
+  -- masked for every player (the same mechanism the game uses to take driving away from a passenger).
   if on then
     local names = {}
     for k, v in pairs(core_input_actions.getActiveActions() or {}) do
@@ -28,8 +33,16 @@ local function blockInput(on)
     end
     core_input_actionFilter.setGroup('twIssueTyping', names)
     core_input_actionFilter.addAction(0, 'twIssueTyping', true)
+    for _, set in pairs(ActionMap:getList() or {}) do
+      for _, am in ipairs(set) do
+        if am.name and am.name:endswith('ActionMap') then
+          core_input_actionFilter.setActionMapPlayerMask(MASK_OWNER, am.name, 0)
+        end
+      end
+    end
   else
     core_input_actionFilter.addAction(0, 'twIssueTyping', false)
+    core_input_actionFilter.clearActionMapPlayerMasks(MASK_OWNER)
   end
 end
 
@@ -39,7 +52,8 @@ end
 
 local function close()
   state = nil
-  blockInput(false)
+  local ok, err = pcall(blockInput, false)
+  if not ok then log('E', 'tw_issues', 'could not restore input: ' .. tostring(err)) end
   if not wasPaused then simTimeAuthority.pause(false) end
 end
 
@@ -96,7 +110,8 @@ local function onUpdate()
     frames = frames - 1
     if frames <= 0 then
       state, focusFrames = 'open', 5
-      blockInput(true)
+      local ok, err = pcall(blockInput, true)
+      if not ok then log('W', 'tw_issues', 'could not block game keys: ' .. tostring(err)) end
     end
     return
   end

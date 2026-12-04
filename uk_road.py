@@ -543,7 +543,15 @@ def build(ctx):
                 continue
             if ctx.polyline_len(p.pts) < maj_half + 3:
                 continue
-            back = maj_half + 0.6 if not mini else 3.0
+            back = maj_half + 0.6
+            if mini:
+                # at the kerb line of the roads this arm crosses (TSRGD: the give way line follows the edge of the
+                # circulatory carriageway). A fixed 3 m put it up against the central disc on wide roads (Dry Hill,
+                # Tonbridge, in-game report 2026-12-03)
+                dp = dir_at_node(p, at_end)
+                cross = [q.width / 2 for q, e in drv if q is not p and
+                         abs(dp[0] * dir_at_node(q, e)[0] + dp[1] * dir_at_node(q, e)[1]) < 0.75]
+                back = max(3.0, max(cross) + 0.2) if cross else 3.0
             geo = None
             if majors and not mini:                      # along the major road's kerb, where the minor meets it
                 geo = INF.giveway_geometry(ctx, p, at_end, through_line(ctx, majors, nid, p, at_end, walk))

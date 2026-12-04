@@ -686,8 +686,33 @@ def flatten_corridors(H, corridors):
     num = np.zeros_like(H)
     den = np.zeros_like(H)
     amax = np.zeros_like(H)
+    # a road's own carriageway belongs to it: a smaller road joining it (a driveway, a side street) must not pull its
+    # lanes towards the side road's profile. Driveways left 10-13 cm dips in the southbound lane of Quarry Hill Road
+    # every 20 m (in-game report 2026-12-03 "incredibly bumpy"). cover[] = highest rank whose carriageway is here.
+    cover = np.zeros(H.shape, dtype=np.int8)
+    for c in corridors:
+        if len(c) < 7 or c[6] is None:
+            continue
+        rank_, chalf = c[6]
+        rs = resample_uniform(c[0], 4.0)
+        for i in range(len(rs) - 1):
+            (ax, ay), (bx, by) = rs[i], rs[i + 1]
+            x0 = max(int(math.floor((min(ax, bx) - chalf - TER_ORIGIN) / SQ)), 0)
+            x1 = min(int(math.ceil((max(ax, bx) + chalf - TER_ORIGIN) / SQ)), TER_SIZE - 1)
+            y0 = max(int(math.floor((min(ay, by) - chalf - TER_ORIGIN) / SQ)), 0)
+            y1 = min(int(math.ceil((max(ay, by) + chalf - TER_ORIGIN) / SQ)), TER_SIZE - 1)
+            if x1 < x0 or y1 < y0:
+                continue
+            XX, YY = np.meshgrid(TER_ORIGIN + np.arange(x0, x1 + 1) * SQ, TER_ORIGIN + np.arange(y0, y1 + 1) * SQ)
+            dx, dy = bx - ax, by - ay
+            L2 = dx * dx + dy * dy or 1e-9
+            t = np.clip(((XX - ax) * dx + (YY - ay) * dy) / L2, 0, 1)
+            d = np.hypot(XX - (ax + t * dx), YY - (ay + t * dy))
+            sl = (slice(y0, y1 + 1), slice(x0, x1 + 1))
+            cover[sl] = np.where(d <= chalf, np.maximum(cover[sl], rank_), cover[sl])
     for c in corridors:
         pts, half, blend = c[:3]
+        my_rank = c[6][0] if len(c) > 6 and c[6] is not None else None
         offs = c[3] if len(c) > 3 else None
         zprof = c[4] if len(c) > 4 else None
         caps = c[5] if len(c) > 5 else (True, True)       # False: the strip stops dead at that end (bridge decks)
@@ -740,6 +765,8 @@ def flatten_corridors(H, corridors):
             h = hs_[i] + t * (hs_[i + 1] - hs_[i])
             sl = (slice(y0, y1 + 1), slice(x0, x1 + 1))
             iw = prio * wgt / (d * d + 1.0)      # own centreline dominates; junctions blend smoothly
+            if my_rank is not None:
+                iw = np.where(cover[sl] > my_rank, 0.0, iw)
             num[sl] += iw * h
             den[sl] += iw
             np.maximum(amax[sl], wgt, out=amax[sl])
@@ -747,7 +774,39 @@ def flatten_corridors(H, corridors):
     return (H * (1 - amax) + target * amax).astype(np.float32)
 
 
-def solve_road_profiles(pieces, Hd, node_z, stats):
+def dtm_gap_fix(rs, tgt, lz, dtm, veg):
+    """Unmapped bridges and culverts: the bare-earth model has the structure taken out, so a road over a stream
+    that OSM doesn't tag as a bridge dipped into the stream bed (A26 Vale Road, Tonbridge: 1.3 m, in-game report
+    2026-12-04). Where the DTM drops away under a short stretch of road while the last-return surface carries on
+    flat, level with the road either side, the road follows that surface. Parked cars/vans stand well above the line
+    and trees are vegetation, so neither qualifies. -> (new targets, mask of samples changed)"""
+    n = len(rs)
+    zl = np.array([bilinear(lz, x, y) for x, y in rs])
+    zd = np.array([bilinear(dtm, x, y) for x, y in rs])
+    vg = np.array([veg[px_index(x, y)] for x, y in rs])
+    gap = (zl - zd > 0.6)
+    out, changed = tgt.copy(), np.zeros(n, bool)
+    k = 0
+    while k < n:
+        if not gap[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < n and gap[j + 1]:
+            j += 1
+        a, b = k - 1, j + 1
+        if a >= 0 and b < n and (b - a) * 4.0 <= 48.0 and abs(zl[a] - zd[a]) < 0.3 and abs(zl[b] - zd[b]) < 0.3:
+            line = zd[a] + (zd[b] - zd[a]) * (np.arange(a, b + 1) - a) / (b - a)
+            run = slice(k, j + 1)
+            if (np.abs(zl[run] - line[1:-1]).max() < 0.5 and (line[1:-1] - zd[run]).max() > 0.6
+                    and (vg[run] <= 1).all()):
+                out[run] = zl[run]
+                changed[run] = True
+        k = j + 1
+    return out, changed
+
+
+def solve_road_profiles(pieces, Hd, node_z, stats, G=None):
     """One smooth longitudinal profile for the whole road network (Whittaker smoother on a graph).
 
     Unknowns: road height every 4 m along every on-ground piece; junction nodes are shared unknowns. Minimises
@@ -787,6 +846,11 @@ def solve_road_profiles(pieces, Hd, node_z, stats):
         tgt = np.array([(bilinear(Hd, x, y) * 2 + bilinear(Hd, x + nx * q, y + ny * q) + bilinear(Hd, x - nx * q, y - ny * q)) / 4
                         for (x, y), (nx, ny) in zip(rs, ns)])
         wd = np.ones(n)
+        if G is not None and not p.offs:
+            tgt, ch = dtm_gap_fix(rs, tgt, G["lz"], G["dtm"], G["veg"])
+            if ch.any():
+                wd[ch] = 25.0
+                stats["profile_dtm_gaps_bridged"] += 1
         if p.offs:
             xs_, ys_ = np.array([a[0] for a in rs]), np.array([a[1] for a in rs])
             s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(xs_), np.diff(ys_)))])
@@ -2767,8 +2831,10 @@ def main():
         dk = np.array([bilinear(G["lz"], x, y) for x, y in rs])
         gr = np.array([bilinear(G["dtm"], x, y) for x, y in rs])
         wet = any(mask_at(chan, x, y) or mask_at(lake_m, x, y) for x, y in rs)
-        if (dk - gr).max() < 2.5 and not wet:
-            return None              # culvert or the DTM kept the deck: an ordinary road does the job
+        if (dk - gr).max() < 1.5 and not wet:
+            # culvert or the DTM kept the deck: an ordinary road does the job. (2.5 m let the A26 Vale Road bridge
+            # over Botany Stream, 2.48 m, become a road dipping into the stream bed - in-game report 2026-12-04)
+            return None
         dk = ndimage.median_filter(dk, size=7, mode="nearest")
         dk = np.convolve(np.pad(dk, 3, mode="edge"), np.ones(7) / 7, mode="valid")
         return rs, dk
@@ -2903,6 +2969,87 @@ def main():
         if p.deck is not None:
             p.deck = pin_ends(p.deck, node_z.get(p.nids[0]), node_z.get(p.nids[-1]))
 
+    # A road deck's long profile is a designed curve, but LIDAR last returns on a deck are noisy (traffic, parapets,
+    # joints between surveys) and median+mean over 14 m left 0.2-0.6 m humps and steps on the 270 m Tonbridge Bypass
+    # viaduct (in-game report 2026-12-03, "major bumps on both bridges"). Smooth each chain of deck pieces (joined at
+    # mid-air nodes) as one profile with its end heights held: stiffer for long viaducts, mild for short decks so a
+    # hump-backed bridge keeps its crest.
+    from scipy.sparse import diags as _diags
+    from scipy.sparse.linalg import spsolve as _spsolve
+    deck_ends = defaultdict(list)
+    for p in pieces:
+        if p.deck is not None:
+            for nid, e in ((p.nids[0], False), (p.nids[-1], True)):
+                if nid is not None:
+                    deck_ends[nid].append((p, e))
+
+    def _interior(n):
+        return n is not None and n not in ground_node and len(deck_ends[n]) == 2
+
+    def _other(n, cur):
+        (a, ea), (b, eb) = deck_ends[n]
+        return (b, eb) if a is cur else (a, ea)
+    seen_ = set()
+    n_chain = 0
+    for p0 in pieces:
+        if p0.deck is None or p0.idx in seen_:
+            continue
+        cur, rev = p0, False                  # rev: walk the piece from nids[-1] to nids[0]
+        for _ in range(60):                   # back to the start of the chain
+            n_ = cur.nids[-1] if rev else cur.nids[0]
+            if not _interior(n_):
+                break
+            q, eq = _other(n_, cur)
+            if q is p0:
+                break                         # a ring of decks
+            cur, rev = q, not eq
+        chain = []
+        while cur.idx not in seen_:
+            seen_.add(cur.idx)
+            chain.append((cur, rev))
+            n_ = cur.nids[0] if rev else cur.nids[-1]
+            if not _interior(n_):
+                break
+            cur, rev = _other(n_, cur)
+        rs_all, dk_all, parts = [], [], []
+        for q, rv in chain:
+            rs_, dk_ = q.deck
+            rs_, dk_ = (list(rs_)[::-1], np.asarray(dk_, float)[::-1]) if rv else (list(rs_), np.asarray(dk_, float))
+            k0 = 1 if rs_all else 0
+            parts.append((q, rv, len(rs_all) - k0, len(rs_)))
+            rs_all += rs_[k0:]
+            dk_all += list(dk_[k0:])
+        n_ = len(dk_all)
+        if n_ < 5:
+            continue
+        L_ = polyline_len(rs_all)
+        h_ = L_ / (n_ - 1)
+        lc = min(120.0, max(30.0, L_ / 2.5))          # wavelength kept at half amplitude
+        lam = 1.0 / (2.0 - 2.0 * math.cos(2 * math.pi * h_ / lc)) ** 2
+        w_ = np.ones(n_)
+        q0, rv0 = chain[0]
+        q1, rv1 = chain[-1]
+        n_start = q0.nids[-1] if rv0 else q0.nids[0]
+        n_end = q1.nids[0] if rv1 else q1.nids[-1]
+        d_ = np.array(dk_all)
+        if n_start in node_z:
+            w_[0], d_[0] = 1e8, node_z[n_start]
+        if n_end in node_z:
+            w_[-1], d_[-1] = 1e8, node_z[n_end]
+        D2 = _diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n_ - 2, n_))
+        z_ = _spsolve((_diags(w_) + lam * (D2.T @ D2)).tocsc(), w_ * d_)
+        _dbg = [float(v) for v in os.environ.get("TW_DEBUG_XY", "").split(",") if v]
+        if _dbg and min(math.hypot(x - _dbg[0], y - _dbg[1]) for x, y in rs_all) < 40:
+            print(f"  [dbg] deck chain {[q.way for q, _ in chain]} n={n_} lam={lam:.0f} start {n_start} "
+                  f"fixed={n_start in node_z} ground={n_start in ground_node} end {n_end} "
+                  f"fixed={n_end in node_z} ground={n_end in ground_node} | raw {np.round(dk_all[:4], 2).tolist()}"
+                  f"..{np.round(dk_all[-4:], 2).tolist()} | out {np.round(z_[:4], 2).tolist()}..{np.round(z_[-4:], 2).tolist()}")
+        for q, rv, k0, m_ in parts:
+            seg = z_[k0:k0 + m_]
+            q.deck = (q.deck[0], np.array(seg[::-1] if rv else seg))
+        n_chain += 1
+    stats["deck_chains_smoothed"] = n_chain
+
     def propagate(p, from_end, prof, s0, depth, seen):
         """Apply an offset profile (distances, offsets: measured from the deck end) to piece p, continuing into the
         next pieces while the profile is still non-zero."""
@@ -2978,13 +3125,44 @@ def main():
     H = G["H"].copy()
     corridors = []
     print("terrain: solving the road network profile...")
-    profiles = solve_road_profiles(pieces, G["H"], node_z, stats)
+    profiles = solve_road_profiles(pieces, G["H"], node_z, stats, G)
+    # a smaller road joining a bigger one is level with the junction across the bigger road's half-width (the
+    # bigger road's carriageway is its own, see flatten_corridors): no step at the kerb line of the mouth
+    nid_pieces = defaultdict(list)
+    for q in pieces:
+        for nid in q.nids:
+            if nid is not None:
+                nid_pieces[nid].append(q)
+    n_mouth = 0
+    for p in pieces:
+        zp = profiles.get(p.idx)
+        if zp is None or len(zp) < 3 or p.deck is not None:
+            continue
+        rs = resample_uniform(p.pts, 4.0)
+        if len(rs) != len(zp):
+            continue
+        sp = np.concatenate([[0.0], np.cumsum([math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(rs, rs[1:])])])
+        for end in (0, 1):
+            nid = p.nids[-1] if end else p.nids[0]
+            if nid is None:
+                continue
+            maj = [q for q in nid_pieces[nid] if q is not p and q.drivable and q.deck is None and q.rank > p.rank]
+            if not maj:
+                continue
+            hm = max(q.width / 2 for q in maj) + 0.5
+            d = (sp[-1] - sp) if end else sp
+            z0 = float(zp[-1] if end else zp[0])
+            w = np.clip(1.0 - (d - hm) / 6.0, 0.0, 1.0) * (d < sp[-1] / 2 + 1e-6)
+            zp[:] = zp * (1 - w) + z0 * w
+            n_mouth += 1
+    stats["profile_minor_mouths_levelled"] = n_mouth
     for p in pieces:
         if p.deck is not None:
             continue
         pave = p.pw if (p.pave_l or p.pave_r) else 0.0
         corridors.append((p.pts, p.width / 2 + pave + 0.8, 5.0 if p.rank >= 3 else 3.0, p.offs, profiles.get(p.idx),
-                          (p.nids[0] not in node_z, p.nids[-1] not in node_z)))
+                          (p.nids[0] not in node_z, p.nids[-1] not in node_z),
+                          (int(p.rank), p.width / 2) if p.drivable else None))
     rails, platforms = [], []
     for el in load("railways"):
         t = el.get("tags", {})
@@ -3009,7 +3187,7 @@ def main():
     def dbg(tag):
         if DBG:
             for p in pieces:
-                if p.deck is not None and math.hypot(p.pts[0][0] - DBG[0], p.pts[0][1] - DBG[1]) < 60:
+                if p.deck is not None and min(math.hypot(e_[0] - DBG[0], e_[1] - DBG[1]) for e_ in (p.pts[0], p.pts[-1])) < 60:
                     for nid, (x, y) in ((p.nids[0], p.pts[0]), (p.nids[-1], p.pts[-1])):
                         print(f"   [{tag}] deck {p.way} end {x:.1f},{y:.1f} node_z {node_z.get(nid, float('nan')):.2f} "
                               f"G.H {bilinear(G['H'], x, y):.2f} H {bilinear(H, x, y):.2f} lz {bilinear(G['lz'], x, y):.2f}")
@@ -3036,8 +3214,16 @@ def main():
             XX, YY = np.meshgrid(TER_ORIGIN + np.arange(x0, x1 + 1) * SQ, TER_ORIGIN + np.arange(y0, y1 + 1) * SQ)
             dx, dy = bx - ax, by - ay
             L2 = dx * dx + dy * dy or 1e-9
-            t = np.clip(((XX - ax) * dx + (YY - ay) * dy) / L2, 0, 1)
+            traw = ((XX - ax) * dx + (YY - ay) * dy) / L2
+            t = np.clip(traw, 0, 1)
             d = np.hypot(XX - (ax + t * dx), YY - (ay + t * dy))
+            # each segment cuts its own strip (+1 m overlap at bends), square at the deck ends: round caps of radius
+            # half-width around every 1.5 m segment reached 5 m along the deck and imposed lower heights on a
+            # climbing deck's end and onto its approach (A26 at Morleys: 0.8 m low, a 20 % step off the bridge)
+            ext = 1.0 / math.sqrt(L2)
+            lo = 0.0 if k == 0 else -ext
+            hi = 1.0 if k == len(rs) - 2 else 1.0 + ext
+            d = np.where((traw < lo) | (traw > hi), np.inf, d)
             sk = s[k] + t * (s[k + 1] - s[k])
             depth = 0.45 * np.clip((np.minimum(sk, Lt - sk) - 3.0) / 4.0, 0, 1)
             zt = dk[k] + t * (dk[k + 1] - dk[k]) - depth
@@ -3077,9 +3263,25 @@ def main():
             if run_ > 0.5:
                 ux_, uy_ = (rs_[k_end][0] - rs_[k][0]) / run_, (rs_[k_end][1] - rs_[k][1]) / run_   # out of the deck
                 g_ = max(-0.15, min(0.15, (float(dk_[k_end]) - float(dk_[k])) / run_))
-                zt = z + g_ * np.maximum((XX - x) * ux_ + (YY - y) * uy_, 0.0)   # under the deck: as before
+                # both ways: under the deck too (a flat pad there stood 35 cm proud of a deck sloping down into
+                # the bridge - A26 over the A21, in-game reports 2026-12-03 "bump", "no traction")
+                zt = z + g_ * ((XX - x) * ux_ + (YY - y) * uy_)
         sl = (slice(j0, j0 + m.shape[0]), slice(i0, i0 + m.shape[1]))
         H[sl] = H[sl] * (1 - w) + zt * w
+    dbg("pads")
+    if DBG:
+        for p in pieces:
+            if p.deck is not None:
+                rs_, dk_ = p.deck
+                k_ = min(range(len(rs_)), key=lambda i: math.hypot(rs_[i][0] - DBG[0], rs_[i][1] - DBG[1]))
+                d_ = math.hypot(rs_[k_][0] - DBG[0], rs_[k_][1] - DBG[1])
+                if d_ < 15:
+                    print(f"   [deck near] {p.way} {p.hw} w {p.width} d {d_:.1f} k {k_}/{len(rs_)} dk {dk_[k_]:.2f}")
+    for p in pieces:                    # the pads must not undo the cut
+        if p.deck is not None:
+            pave = p.pw if (p.pave_l or p.pave_r) else 0.0
+            cut_under(p.deck, p.width / 2 + pave + 0.4)
+    dbg("cut2")
     for pts, deck in rails:
         if deck is not None:
             cut_under(deck, 2.4)
@@ -3349,10 +3551,19 @@ def main():
             pave = p.pw if (p.pave_l or p.pave_r) else 0.0
             dk2, lift = structures.raise_for_headroom(rs_, dk_, p.width / 2 + pave + 0.35, 0.25, under, own=p.idx,
                                                       ramp=12.0, keep_ends=True)
-            if lift:
+            if lift > 0.6:
+                # the deck height is measured (LIDAR last return on the deck); a big shortfall means the road
+                # underneath is wrong (the DTM interpolates up under bridges), and lifting a trunk road deck by
+                # metres made humps at 60 mph (Tonbridge Bypass over Rings Hill / Lower Street). Keep the deck.
+                stats["deck_headroom_kept_measured"] += 1
+                print(f"  road bridge {p.tags.get('name') or p.hw} at {rs_[len(rs_) // 2][0]:.0f},"
+                      f"{rs_[len(rs_) // 2][1]:.0f}: kept at measured height (would need +{lift:.1f} m)")
+            elif lift:
                 p.deck = (rs_, np.array(dk2))
                 p.zf = deck_fn(p.deck)
                 stats["deck_headroom_raised_road"] += 1
+                print(f"  road bridge {p.tags.get('name') or p.hw} at {rs_[len(rs_) // 2][0]:.0f},{rs_[len(rs_) // 2][1]:.0f} "
+                      f"raised {lift:.1f} m for headroom")
     for i_, (pts, d) in enumerate(rails):
         if d is not None:
             dk2, lift = structures.raise_for_headroom(d[0], d[1], 2.3, 0.25, under, ramp=25.0, keep_ends=True)

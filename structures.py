@@ -11,7 +11,7 @@ hang over the road.
   * Footbridges mapped alongside a road bridge (the separate footway over the Medway beside Cannon Lane / Vale Road)
     are the road bridge's own pavement: where they overlap the road they are not built a second time.
 """
-import math
+import math, os
 import re
 
 CLEAR = 5.1             # m, standard UK minimum headroom over a public road (16'6")
@@ -74,6 +74,19 @@ class Under:
                 return True
         return False
 
+    @staticmethod
+    def joins_at_level(q, x, y, z, half):
+        """(x, y) = the point of q nearest the deck sample. True if that is q's end at about deck height: it joins the bridge (a junction at the
+        deck end) rather than passing under it, even if it falls away from there. Mount Pleasant Road's bridge at
+        Tunbridge Wells station was lifted 4.7 m to "clear" Vale Road / High Street, which meet it at its end."""
+        pts = getattr(q, "pts", None)
+        if not pts:
+            return False
+        for ex, ey in (pts[0], pts[-1]):
+            if math.hypot(ex - x, ey - y) < half + 3.0 and abs(q.zf(ex, ey) - z) < 1.0:
+                return True
+        return False
+
     def need_over(self, x, y, z, tx, ty, half, own=None):
         """Height the deck top must reach at (x, y) to clear every road it crosses here (0 if none)."""
         need = 0.0
@@ -85,8 +98,13 @@ class Under:
             zq = q.zf(fx, fy)
             if zq > z - 0.5:
                 continue                                    # a road at deck level (a junction on the bridge)
+            if self.joins_at_level(q, fx, fy, z, half):
+                continue
             hmax = parse_maxheight(q.tags.get("maxheight")) if getattr(q, "tags", None) else None
             need = max(need, zq + (min(CLEAR, hmax + 0.05) if hmax else CLEAR))
+            if os.environ.get("TW_HEADROOM_DEBUG") and zq + CLEAR > z:
+                print(f"    headroom: deck at {x:.0f},{y:.0f} z {z:.2f} over {q.tags.get('name') or q.hw} "
+                      f"(deck={q.deck is not None}) zq {zq:.2f} at {fx:.0f},{fy:.0f}")
         return need
 
 

@@ -126,6 +126,11 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   definitions copied into the level (`vendor/trees.json`).
 - Renderer warns about >8192 material slots ("material cbv array exhausted"): it is a fallback, not a crash.
 - Mapillary `aligned_direction` on signs = compass bearing the sign FACE points to (checked on no-entry signs).
+- **Blocking game input while an imgui text box is open**: `core_input_actionFilter` by action name does NOT catch
+  vehicle actions (ignition, clutch, gears live in the vehicle's own action maps) - typed letters toggled the engine
+  and cameras (F1 reports 2026-12-03). Mask every `*ActionMap` from `ActionMap:getList()` with
+  `core_input_actionFilter.setActionMapPlayerMask(owner, name, 0)` and undo with `clearActionMapPlayerMasks(owner)`
+  (the mechanism `gameplay/seatOccupants.lua` uses to take driving away from passengers).
 
 ## Data gotchas
 
@@ -152,6 +157,19 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   (Tunbridge_Wells, Tonbridge_and_Malling, Sevenoaks, Wealden). Only the 2023 snapshot is served.
 - The road-profile smoother's lambda depends on sample spacing: solver and flatten both use `resample_uniform(…, 4.0)`.
 - `bumps.py` results depend on the polylines walked; compare two builds along the SAME polylines.
+- Terrain vs decks: the deck cut-under runs again after the abutment pads; the pads follow the deck gradient both
+  ways (a flat pad under a sloping deck stood 35 cm proud of it). Each deck segment cuts only its own strip (round
+  caps around 1.5 m segments reached 5 m along a climbing deck and dropped its end 0.8 m). Road decks are never lifted
+  more than 0.6 m for headroom: a bigger shortfall means the road underneath is wrong (DTM interpolates under
+  bridges). OSM bridges become decks when the deck stands >= 1.5 m above the DTM (was 2.5).
+- Deck profiles are smoothed per chain of deck pieces (Whittaker, ends held, cutoff wavelength L/2.5 clamped
+  30-120 m): LZ on a long viaduct has 0.2-0.6 m humps/steps.
+- Headroom raise (`structures.need_over`): a road that ENDS at the deck at about deck height joins the bridge, it does
+  not pass under it, however it falls away afterwards (Mount Pleasant Rd station bridge was lifted 4.7 m).
+- Unmapped bridges / culverts: the DTM dips under the road where OSM has no bridge tag; `dtm_gap_fix` makes the
+  profile follow LZ where LZ stays level with the road either side over a short (<= 48 m) DTM dip.
+- `flatten_corridors`: inside a road's carriageway only roads of the same or higher rank shape the terrain (driveways
+  dented the main road's lane); minor roads are held level with the junction across the major road's half-width.
 
 ## QA before reporting
 
