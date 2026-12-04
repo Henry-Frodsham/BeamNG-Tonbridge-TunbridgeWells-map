@@ -1591,7 +1591,8 @@ def static_materials():
     # texture rendered near-white, in-game audit 2026-12)
     add(pbr("tw_pavement", f"{T}/concrete/sidewalk1", "t_sidewalk1", tint=(0.47, 0.465, 0.455)))
     add(pbr("tw_kerb", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.68, 0.68, 0.66)))
-    add(pbr("tw_deck", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.33, 0.33, 0.35)))
+    add(pbr("tw_deck", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.33, 0.33, 0.35),
+            extra={"annotation": "ASPHALT", "groundType": "ASPHALT"}))     # a bridge deck is surfaced like the road
     add(pbr("tw_ballast", f"{T}/concrete/concrete_plain", "t_concrete_plain", tint=(0.42, 0.38, 0.33)))
     add(pbr("tw_platform", f"{T}/concrete/sidewalk1", "t_sidewalk1", tint=(0.9, 0.9, 0.88)))
     add({"name": "tw_hedge", "mapTo": "tw_hedge", "class": "Material", "persistentId": pid(), "version": 1.5,
@@ -3609,11 +3610,21 @@ def main():
         pave = p.pw if (p.pave_l or p.pave_r) else 0.0
         fill_thick_line(road_mask, p.pts, p.width + 2 * pave + 1.5, 1)
         if p.deck is not None:
+            # low decks: the ground is right under the slab, and grass groundcover grew up through the road
+            # (A26 Vale Road over Botany Stream, in-game report 2026-12-04) - bare gravel under them
+            rs_, dk_ = p.deck
+            low = [float(dk_[k]) - hs(*rs_[k]) < 1.5 for k in range(len(rs_))]
+            for k in range(len(rs_) - 1):
+                if low[k] or low[k + 1]:
+                    fill_thick_line(layer, [rs_[k], rs_[k + 1]], p.width + 2 * pave + 1.0, L_GRAVEL)
+                    stats["deck_low_ground_gravelled_m"] += 2
             continue
         v = L_GRAVEL if p.mat == "tw_dirt_road" else (L_CONCRETE if p.mat == "tw_paving" else L_ASPHALT)
         if pave:
             fill_thick_line(layer, p.pts, p.width + 2 * pave + 0.5, L_CONCRETE)
-        fill_thick_line(layer, p.pts, max(p.width - 0.8, 2.0) if v == L_ASPHALT else p.width + 0.6, v)
+        # the asphalt layer reaches just past the kerb: the grass layer's groundcover (20-40 cm tufts) grew up
+        # through the road mesh along the edges (in-game reports 2026-12-04, Vale Road and others)
+        fill_thick_line(layer, p.pts, p.width + 0.6, v)
     bld_mask = np.zeros((TER_SIZE, TER_SIZE), dtype=np.uint8)
     for ring, _, _ in brings:
         fill_polygon(bld_mask, ring, 1)
@@ -3729,6 +3740,15 @@ def main():
             if p.gated:
                 extra["gatedRoad"] = True
         if p.deck is not None:
+            if p.drivable:
+                # map.lua builds the AI path from the decal's subdivisions, which are projected onto the TERRAIN: on
+                # a bridge the AI's road dipped to the railway/stream 5-12 m below, and AI cars slowed to a crawl or
+                # stuck on the deck (Tonbridge Bypass over the railway, in-game reports 2026-12-04). Control points
+                # instead - they carry the deck heights.
+                # and overObjects: DecalRoad node positions are projected down onto the terrain unless the road may
+                # lie over objects - with it they land on the deck mesh (checked in game: map.getMap() node heights)
+                extra["useSubdivisions"] = False
+                extra["overObjects"] = True
             rs_, dk_ = p.deck
             idx_ = list(range(0, len(rs_) - 1, 2)) + [len(rs_) - 1]
             nodes = [[rnd(rs_[k][0]), rnd(rs_[k][1]), rnd(dk_[k] + 0.02), p.width] for k in idx_]

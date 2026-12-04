@@ -86,6 +86,12 @@ def sensible(cands, pieces, stats):
         if free < need:
             stats["parking_infer_road_too_narrow"] += 1
             continue
+        # BeamNG's AI keeps to the middle of its lane and will not cross the centre line to pass a parked car: on
+        # through routes (B roads and up) a car parked in the lane stopped or wrecked the AI traffic (A26 Cannon Lane,
+        # in-game report 2026-12-04). Keep it only where a car can pass it inside its own lane.
+        if not p.oneway and p.rank >= 6 and lat - CAR_HALF < w / 4 + CAR_HALF + 0.3:
+            stats["parking_dropped_blocks_ai_lane"] += 1
+            continue
         pr = INF.proj(p.pts, c["x"], c["y"])
         if not p.oneway and pr is not None and INF.heading_change(p.pts, pr[1], 12.0) > math.radians(BEND_DEG):
             stats["parking_infer_on_bend"] += 1

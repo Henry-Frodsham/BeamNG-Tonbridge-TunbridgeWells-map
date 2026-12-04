@@ -126,6 +126,17 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   definitions copied into the level (`vendor/trees.json`).
 - Renderer warns about >8192 material slots ("material cbv array exhausted"): it is a fallback, not a crash.
 - Mapillary `aligned_direction` on signs = compass bearing the sign FACE points to (checked on no-entry signs).
+- **AI navgraph on bridges**: `map.lua` builds AI paths from a DecalRoad's SUBDIVISIONS (`useSubdivisions`, the
+  default), and DecalRoad node positions are projected onto the TERRAIN unless `overObjects` is set - a deck road's
+  AI path dipped to the railway/stream under it and AI cars crawled or stuck on bridges. Deck decals set
+  `overObjects: true` + `useSubdivisions: false` (verified in game: nodes on the deck, AI crosses at speed).
+  Check with an in-game dump of `map.getMap().nodes` (mods/unpacked/tw_capture/.../tw/aitest.lua).
+- BeamNG AI keeps to its lane centre and won't cross the centre line to pass a parked car: parked cars on two-way
+  B roads and up are dropped where they reach into the AI's lane.
+- Traffic islands the data misses go in `data/islands.json` (hand-confirmed x, y on the road): unclassified
+  Mapillary sign posts on a centre line hint at islands but gave 17 candidates of which most were plain road.
+- Groundcover (vendor/groundcover.json) grows on the `tw_grass` / `tw_field` terrain layers only; it pokes ~0.3 m
+  through any road mesh lying just above such terrain (road edges, low decks) - asphalt/gravel layer there.
 - **Blocking game input while an imgui text box is open**: `core_input_actionFilter` by action name does NOT catch
   vehicle actions (ignition, clutch, gears live in the vehicle's own action maps) - typed letters toggled the engine
   and cameras (F1 reports 2026-12-03). Mask every `*ActionMap` from `ActionMap:getList()` with

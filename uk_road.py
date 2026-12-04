@@ -933,6 +933,17 @@ def build(ctx):
             placed_signs.append((x, y, v))
             st["signs_from_mapillary"] += 1
 
+    # hand-confirmed islands the data sources miss (data/islands.json): unclassified Mapillary sign posts on the
+    # centre line hint at them, but too noisily to place them automatically (17 candidates, most of them wrong)
+    fn_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "islands.json")
+    if os.path.exists(fn_):
+        for e_ in json.load(open(fn_)):
+            hit = idx.nearest(e_["x"], e_["y"], 0.0, pred=lambda q: q.drivable and not q.roundabout)
+            if hit is None:
+                st["refuge_hand_no_road"] += 1
+                continue
+            refuges.append((hit[1], e_["x"], e_["y"], "hand"))
+
     # ------------------------------------------------------------------ 6b. traffic islands (refuges)
     kl_face = U.mapillary_face("regulatory--keep-left--g1")
     built = []
