@@ -52,6 +52,11 @@ in the same pull request.
 | `fetch_os_ngd.py` | OS NGD "Road Track Or Path" surveyed carriageway polygons (needs `os_api_key.txt`; premium licence � must not reach the public repo/zip). Fetched only, not yet used by the build |
 | `fetch_dtro.py` / `dtro.py` | Kent County Council's legal traffic orders from DfT D-TRO (needs `dtro_credentials.json`, git-ignored: `client_id`/`client_secret` of a D-TRO consumer app; token from `POST https://dtro.dft.gov.uk/v1/oauth-generator` with HTTP basic auth, `POST /v1/search` pages of <= 50, `GET /v1/dtros/{id}`). `python fetch_dtro.py` -> `cache3/dtro.json` (provisions in the map, level metres). The build uses them as the top authority after hand overrides: no-waiting lines ARE the yellow lines (any time = double, timed = single; every line is a 2-point chord, so long ones follow the named street between its two ends - `dtro._follow`), legal parking bays feed the parked-car spots, speed limit polygons set `p.mph` (named-street order beats an area zone, then the lowest). Place names carry a ' - side of road: ...' suffix (`dtro.street`). One-way orders agree with OSM (60/66 checked); kerbside 'no stopping' (clearways, crossing zig-zag zones, access H-bars), loading bans, banned turns, width/weight limits are fetched but not yet drawn |
 | `lidar_paint.py` | road-paint intensity images from EA NLP point clouds (`cache3/lidar_pc/*.laz` -> `cache3/lidar_int/`), shown as a review-tool background. Needs `laspy[lazrs]`; not yet run on real data |
+| `regulations.py` / `osm_restrictions.py` | OSM stop / give-way nodes resolved to the approach they stand on (they sit mid-way, not on the junction node); banned turns, no entry, width / weight / height limits from Kent's orders + OSM turn restrictions (`cache3/restrictions.json`) as signs |
+| `lanes.py` | with-flow bus lanes from Kent's orders (paint, centre line moved over, AI kept out) and OSM on-road cycle lanes. The order's chord runs with the traffic, lane on its LEFT (seen from the air on St John's Road) |
+| Street photo survey: `fetch_mapillary_images.py` -> `photo_frames.py` -> `photo_segment.py` (GPU) -> `photo_lines.py` -> `road_observations.py` | every usable Mapillary photo (26k) segmented and measured: kerb-to-kerb width, centre line type (none / centre / hazard / double white with its solid side), edge lines -> `cache3/survey/observed.json`. `photo_lines.py` resumes; delete `lines.json` + `horizons.json` after changing `measure()`. Runs in its own environment (torch, transformers, opencv), not needed to build |
+| `observed.py` | looks the survey up while building: widths (photo > LIDAR + 0.4 m > same road nearby > measured class median), centre line classes, edge lines. Rules only fill in where there is no photo |
+| `fetch_mapillary_detail.py --signs`, `fetch_mapillary_signs.py`, `read_signs.py` -> `data/sign_labels.json` | the ~3,100 signs Mapillary could not name: crops, first guess by SigLIP 2, then every crop looked at. The label file is what the build uses |
 | `bumps.py`, `signs_qa.py`, `render_top.py` | QA (see below) |
 | `count_tags.py`, `scan_tags.py`, `kerbtest.py` | one-off data exploration helpers |
 | `vendor/` | small JSON configs derived from vanilla levels (tree forest items + material defs, groundcover, waterblock template, tree heights) |
@@ -182,6 +187,19 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
 - `flatten_corridors`: inside a road's carriageway only roads of the same or higher rank shape the terrain (driveways
   dented the main road's lane); minor roads are held level with the junction across the major road's half-width.
 
+- **Street photo survey, learned the hard way**: (1) some drives are REAR-facing (2019 survey car): the near kerb is on
+  the right; read as forward-facing they show "no centre line" on roads that have one. (2) Camera height differs per
+  drive (dashcam 1.25 m, some mounts 3 - 4 m) and scales every width: `solve_heights` ties all drives together through
+  the roads they share, anchored on the A21's 3.65 m lanes. Do not anchor on LIDAR widths: they read ~0.6 m narrow
+  (against the kerbs in the aerial photo). (3) On wide busy roads the far edge reads short; twice the near lane is
+  better. Remaining error of a photo width against the aerial photo: about +-0.6 m (10 spots looked at).
+- Photographed fact (230 roads): every A and B road has a centre line, in 20 mph zones too; C roads from ~5.3 m wide.
+- The old class widths were 1 - 2 m too wide (B roads are ~6 m here, not 7.5).
+- `speed_limit` is the LEGAL limit (signs, roundels); `ai_speed` is what the AI drives on narrow lanes.
+- Measuring widths or dash patterns from the 0.3 m aerial photo automatically was tried and FAILED validation
+  (correlation 0.14 with LIDAR); looking at a straightened strip by eye works.
+- `signs_qa.py` counts the two keep-left posts of every traffic island as "on a carriageway": expect 2 x `refuge_islands`.
+
 ## QA before reporting
 
 - `python bumps.py [build/levels/tunbridge_wells] [x0,y0,x1,y1]` — kinks per 3 m along every drivable decal.
@@ -232,7 +250,10 @@ cut if performance drops: hedge tufts, road-wear decals, property-boundary hedge
 - LIDAR (EA composite LZ) does NOT show parked cars, and the DTM smooths kerbs away under them, so neither can say
   where people park; the Land Registry corridor is the usable width signal on terraced streets.
 - Yellow lines (parking restrictions) are still a town-centre heuristic — no open data.
-- ~3,100 Mapillary signs are unclassified and not rendered; direction signs are not rendered.
+- Direction signs are not rendered (nor are ~1,200 Mapillary signs too blurred to read). No street photos exist of A26 St John's
+  Road, Upper Grosvenor Road, Frant Road, Bayham Road, Mount Ephraim (most), Sandhurst Road, Longfield Road: widths and
+  markings there still follow LIDAR and rules. Dashcam footage of them would help most.
+- Junction-on-a-bend warnings, chicanes (OSM's three show nothing from the air) and zone / plate text are not drawn.
 - Ideas not yet done: night lighting, land-use ground cover, LOD for distant buildings/boundaries.
 - Observed-data sources investigated 2026-12-03 (branch feature/observed-markings):
   - EA Vertical Aerial Photography (open, 10-25 cm): only a 2013 20 cm flood-response strip over north Tonbridge

@@ -64,6 +64,16 @@ python corridor_widths.py                   # needs the INSPIRE parcels (step 3)
 # 5b. Parked cars seen in the aerial photo (needs sat_fetch.py and one build first, for the road list)
 python parking_detect.py
 
+# optional: street photo survey (road widths, centre lines, unnamed signs). The two GPU steps need their own
+# environment with torch, transformers and opencv; the build uses the results if they are there
+python osm_restrictions.py
+python fetch_mapillary_images.py
+python fetch_mapillary_detail.py --signs
+python photo_frames.py
+python photo_segment.py                     # GPU, ~35 min
+python photo_lines.py                       # ~15 min
+python road_observations.py
+
 # 6. Build the level (about 10 minutes for the whole map)
 python build3.py tunbridge_wells.zip
 # quick test build of a small area:
