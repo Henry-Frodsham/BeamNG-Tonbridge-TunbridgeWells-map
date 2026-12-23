@@ -57,6 +57,8 @@ in the same pull request.
 | Street photo survey: `fetch_mapillary_images.py` -> `photo_frames.py` -> `photo_segment.py` (GPU) -> `photo_lines.py` -> `road_observations.py` | every usable Mapillary photo (26k) segmented and measured: kerb-to-kerb width, centre line type (none / centre / hazard / double white with its solid side), edge lines -> `cache3/survey/observed.json`. `photo_lines.py` resumes; delete `lines.json` + `horizons.json` after changing `measure()`. Runs in its own environment (torch, transformers, opencv), not needed to build |
 | `observed.py` | looks the survey up while building: widths (photo > LIDAR + 0.4 m > same road nearby > measured class median), centre line classes, edge lines. Rules only fill in where there is no photo |
 | `fetch_mapillary_detail.py --signs`, `fetch_mapillary_signs.py`, `read_signs.py` -> `data/sign_labels.json` | the ~3,100 signs Mapillary could not name: crops, first guess by SigLIP 2, then every crop looked at. The label file is what the build uses |
+| `direction_signs.py` + `data/direction_signs.json` | direction signs: every sign's wording, arrows and colours written down by eye from its photo as a one-line spec (syntax in the module docstring), drawn as flat polygons (`face(spec, capital height)`), placed after all other signs (`place`). `fetch_direction_signs.py` (needs `mapbox_vector_tile`, run it in the photo-survey environment) downloads the crops; `refine_direction_signs.py` (same environment) corrects the positions from the sight lines and picture size in every photo. Add or fix a sign by editing its line in the JSON file |
+| `cycle_boxes.py` + `data/cycle_boxes.json` | advanced stop lines at signals (cycle box, lead-in lane, red surface), only where a photo shows one. The vehicles' stop line and the AI's stop point move behind the box; the signal stays at the front line; lane arrows are kept behind it |
 | `bumps.py`, `signs_qa.py`, `render_top.py` | QA (see below) |
 | `count_tags.py`, `scan_tags.py`, `kerbtest.py` | one-off data exploration helpers |
 | `vendor/` | small JSON configs derived from vanilla levels (tree forest items + material defs, groundcover, waterblock template, tree heights) |
@@ -108,6 +110,9 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   lines were converted; road-wear decals are now hidden under the mesh (cosmetic, candidates for removal).
 - Generated TSStatics must use `collisionType: "Visible Mesh Final"`: with "Visible Mesh" every tile logs a
   performance warning and the level log (capped at 1001 entries) was full before anything else could be reported.
+- **Mesh coordinates are written with 2 decimals** (`write_dae`), except materials `tw_sign_*` (4 decimals): sign faces are
+  layers 4 mm apart, and at 1 cm the layers fell together (half a face hidden, strokes of letters missing). Anything
+  else built from thin layers needs the same treatment.
 - Top-down captures: distant forest trees are drawn as camera-facing impostor cards and vanish when looking straight
   down - judge tree cover from counts (LIDAR canopy vs crown area), not from overhead renders.
 
@@ -223,6 +228,7 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   `python game_capture.py pairs OUT` for game|aerial side-by-sides. Jobs can carry `lua` (run before the shot) and a
   global `pre_lua`; `mode: "persp"` uses a narrow-FOV camera instead. Never leave a console variable changed by Lua:
   the game saves it into the user's settings on exit (this happened once with maxDecalCount - restored).
+  A job with `"eye":[x,y,h], "at":[x,y,h]` is a view from the ground (e.g. a driver looking at a sign).
   `game_colours.py` = median colour per surface class, game vs photo; `building_gaps.py` = LIDAR roofs missing from
   the build.
 - Aerial check: `python sat_fetch.py` (Esri World Imagery, 0.3 m, BNG, ~0.6 GB into `cache3/sat/`, ~25 min), then
@@ -258,7 +264,18 @@ cut if performance drops: hedge tufts, road-wear decals, property-boundary hedge
 - LIDAR (EA composite LZ) does NOT show parked cars, and the DTM smooths kerbs away under them, so neither can say
   where people park; the Land Registry corridor is the usable width signal on terraced streets.
 - Yellow lines (parking restrictions) are still a town-centre heuristic — no open data.
-- Direction signs are not rendered (nor are ~1,200 Mapillary signs too blurred to read). No street photos exist of A26 St John's
+- Mapillary's position of a big sign can be 10 - 30 m out along the line of sight, and some drives have a GPS track up to
+  80 m beside the road. A rule "signs stand near a road" made positions worse when tested on held-out photos; it is only
+  used for signs seen from > 18 m away. Hedges and trees right in front of a placed sign are left out
+  (`direction_signs.in_sight`): the photo was taken from the road, so nothing hides it there.
+- Direction signs: only the ones Mapillary detected and that can be read are drawn. Left out on purpose: street
+  nameplates, shop / estate agent / housing-development signs, roadworks and diversion signs, and signs too blurred to
+  read (e.g. the two double-roundabout map signs at the A21 Longfield Road junction), and four whose drives have no usable
+  GPS (printed by `refine_direction_signs.py`). Letter size follows the speed limit
+  (Traffic Signs Manual ch. 7), it is not measured. Some ~1,200 other small Mapillary signs are too blurred to name.
+- Signal stop lines come from OSM nodes and sit 1 - 14 m from the ones in the aerial photo at many junctions; only the
+  approaches with a cycle box use a measured position.
+- No street photos exist of A26 St John's
   Road, Upper Grosvenor Road, Frant Road, Bayham Road, Mount Ephraim (most), Sandhurst Road, Longfield Road: widths and
   markings there still follow LIDAR and rules. Dashcam footage of them would help most.
 - Junction-on-a-bend warnings, chicanes (OSM's three show nothing from the air) and zone / plate text are not drawn.
