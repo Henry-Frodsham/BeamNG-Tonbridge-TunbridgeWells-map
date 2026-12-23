@@ -148,6 +148,14 @@ Full build ≈ 10 min (run it in the background); a `--clip` build of central To
   `core_input_actionFilter.setActionMapPlayerMask(owner, name, 0)` and undo with `clearActionMapPlayerMasks(owner)`
   (the mechanism `gameplay/seatOccupants.lua` uses to take driving away from passengers).
 
+- **After a BeamNG update** (seen 0.40.6 -> 0.41, 2026-12-23) the first launch moves loose files of the user folder
+  (`tw_capture/`, `tw_issues/`) into `BeamNG.drive/<date>__v..__update_to_v../` and sets `disableModsAfterUpdate`, so no mod
+  loads until the player re-enables them. That is the player's choice: do not flip it. Test with
+  `BEAMNG_USERPATH=<empty folder>` for `game_capture.py` (put the zip in `current/mods/repo`, `tw_capture` in
+  `current/mods/unpacked`; its first launch moves `jobs.json` away too - write it again).
+- AI test cars spawned on a map node next to a traffic island stand on the island: start runs 50 m away.
+- Hand-checked places where a photographed keep-left/right sign is NOT an island: `data/islands_rejected.json`.
+
 ## Data gotchas
 
 - Public Overpass times out on this area -> use Geofabrik PBFs + pyosmium. Tunbridge Wells straddles Kent/East Sussex:
