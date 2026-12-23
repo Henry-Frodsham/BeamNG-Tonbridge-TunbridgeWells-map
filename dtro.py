@@ -332,6 +332,7 @@ def apply_speeds(rows, pieces, stats, MPH=0.44704):
             stats[f"dtro_speed_{p.mph}_to_{mph}"] += 1
         p.speed = mph * MPH
         p.mph = mph
+        p.mph_src = "dtro"
     stats["dtro_speed_pieces_changed"] = changed
     return changed
 

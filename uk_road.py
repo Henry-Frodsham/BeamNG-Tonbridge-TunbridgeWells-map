@@ -16,6 +16,9 @@ from collections import defaultdict
 import uk_signs as U
 import overrides as OV
 import inference as INF
+import regulations as REG
+import lanes as LN
+import observed as OBS
 from types import SimpleNamespace
 
 # everything painted / placed, for the review tool: {'paint': [...], 'glyph': [...], 'sign': [...]}
@@ -180,9 +183,27 @@ def resolve_speeds(pieces, mly, speed_limit, stats):
                     seen.add(q.way)
                     way_mph[q.way] = mph
                     frontier.append((q.way, mph))
+    # untagged roads: "built-up" is judged per piece from building density, so it flickers along a road. A limit does
+    # not change for less than ~200 m: short stretches take the limit of the pieces of the same way either side
+    for lst in by_way.values():
+        if len(lst) < 3 or lst[0].way in way_mph or getattr(lst[0], "mph_src", "") != "default":
+            continue
+        for _ in range(3):
+            k = 0
+            while k < len(lst):
+                j = k
+                while j + 1 < len(lst) and abs(lst[j + 1].speed - lst[k].speed) < 0.5:
+                    j += 1
+                ln = sum(math.dist(a, b) for q in lst[k:j + 1] for a, b in zip(q.pts, q.pts[1:]))
+                if ln < 200 and k > 0 and j + 1 < len(lst) and abs(lst[k - 1].speed - lst[j + 1].speed) < 0.5:
+                    for q in lst[k:j + 1]:
+                        q.speed = lst[k - 1].speed
+                    stats["speed_default_smoothed"] += j + 1 - k
+                k = j + 1
     changed = 0
     for p in pieces:
         if p.way in way_mph:
+            p.mph_src = "sign"
             new = way_mph[p.way] * MPH
             if abs(new - p.speed) > 0.5:
                 changed += 1
@@ -425,16 +446,20 @@ def build(ctx):
                 return True
             return any(abs(x - cx) < 25 and abs(y - cy) < 25 and math.hypot(x - cx, y - cy) < 25 for cx, cy in crossing_pts)
         if not p.oneway:
-            wants = (p.width >= 5.5 and (p.rank >= 5 or p.lanes >= 2 or (p.rank == 4 and p.width >= 6)))
+            # from the photos of 230 roads: every A and B road has a centre line (20 zones too), C roads from
+            # ~5.3 m wide, lanes and side streets mostly not
+            wants = (p.rank >= 6 and p.width >= 4.8) or (p.width >= 5.5 and p.lanes >= 2) or \
+                (p.rank == 5 and p.width >= 5.3) or (p.rank == 4 and p.width >= 6)
             lm = p.tags.get("lane_markings")
             zone20 = "zone20" in p.tags.get("maxspeed:type", "") or p.tags.get("maxspeed", "").startswith("20")
             if lm == "yes":
                 wants = p.width >= 5.0
             elif lm == "no":
                 wants = False
-            elif zone20 and p.rank <= 5 and p.lanes < 2:
+            elif zone20 and p.rank <= 4 and p.lanes < 2:
                 wants = False                  # 20 mph zone streets are usually left unmarked (aerial audit)
-            if not wants:
+            seen = OBS.centre_classes(ctx.observed, p, rs, st) if ctx.observed else [None] * len(rs)
+            if not wants and not any(c not in (None, "N") for c in seen):
                 if zone20 or lm == "no":
                     st["centre_line_skipped_unmarked"] += 1
                 continue
@@ -450,8 +475,9 @@ def build(ctx):
                         hatched_strip(ctx, seg, hw_, p.zf, W)
                         st["hatched_centre_m"] += ctx.polyline_len(seg)
                 keep = [k and not h for k, h in zip(keep, hat)]
+            rc = LN.shifted(p, rs, ctx.normals)          # beside a bus lane the centre line moves over
             for run_idx in _runs(keep):
-                seg = [rs[k] for k in run_idx]
+                seg = [rc[k] for k in run_idx]
                 if len(seg) < 2:
                     continue
                 if ot == "no":                     # double continuous white lines (1013.1)
@@ -459,17 +485,26 @@ def build(ctx):
                         paint_line(ctx, ctx.offset_line(seg, o), 0.1, None, p.zf, W)
                     st["double_white_m"] += ctx.polyline_len(seg)
                     continue
-                # split into hazard / normal stretches
-                flags = [hazard(k, *rs[k]) for k in run_idx]
+                # hazard / normal / double white / unmarked stretches: as photographed, else by rule
+                flags = [seen[k] if seen[k] is not None else
+                         ("N" if not wants else "H" if hazard(k, *rs[k]) else "C") for k in run_idx]
                 for sub in _runs_val(flags):
-                    pts = [rs[run_idx[k]] for k in sub[1]]
+                    pts = [rc[run_idx[k]] for k in sub[1]]
                     if len(pts) < 2:
                         continue
-                    if sub[0]:
+                    if sub[0] == "N":
+                        st["centre_line_none_seen_m"] += ctx.polyline_len(pts)
+                        continue
+                    if sub[0][0] == "D":           # 1013.1: solid = that side's traffic must not cross it
+                        for o, solid in ((0.15, sub[0][1]), (-0.15, sub[0][2])):
+                            paint_line(ctx, ctx.offset_line(pts, o), 0.12, None if solid else (1.0, 5.0), p.zf, W)
+                        st["double_white_m"] += ctx.polyline_len(pts)
+                        continue
+                    if sub[0] == "H":
                         paint_line(ctx, pts, 0.15, (6.0, 3.0) if fast else (4.0, 2.0), p.zf, W, phase=0.0)
                         st["hazard_line_m"] += ctx.polyline_len(pts)
                     else:
-                        paint_line(ctx, pts, 0.1, (3.0, 6.0) if fast else (4.0, 5.0), p.zf, W, phase=0.0)
+                        paint_line(ctx, pts, 0.1, (3.0, 6.0) if fast else (2.0, 4.0), p.zf, W, phase=0.0)
                         st["centre_line_m"] += ctx.polyline_len(pts)
         elif p.lf >= 2:
             n = p.lf
@@ -482,10 +517,16 @@ def build(ctx):
                         paint_line(ctx, ctx.offset_line(seg, off), 0.1, (2.0, 7.0) if fast else (1.0, 5.0), p.zf, W)
                         st["lane_line_m"] += ctx.polyline_len(seg)
 
+    LN.paint(ctx, P, paint_line, ground, W)
+
     # ------------------------------------------------------------------ 2. junction control: give way / stop
     stop_nodes = {n for n, t in ctx.pt_tags.items() if t.get("highway") == "stop"}
     if ctx.mref is not None:                            # photographed STOP: real only on a minor arm of a junction
         stop_nodes |= INF.plausible_stops(ctx, ctx.mref, stop_nodes, junction_nodes, real_ends, st)
+    # OSM stop / give way nodes stand on the approach, not on the junction node: resolve them to that arm
+    stop_arms = REG.control_nodes(ctx, "stop", st)
+    gw_arms = REG.control_nodes(ctx, "give_way", st) | stop_arms
+    stop_arm_nodes = {(P[i].nids[-1] if e else P[i].nids[0]) for i, e in stop_arms}
     mini_nodes = {n for n, t in ctx.pt_tags.items() if t.get("highway") == "mini_roundabout"}
     for n in mini_nodes:
         if n in ctx.nodepos and ctx.inb(*ctx.nodepos[n]):
@@ -534,6 +575,20 @@ def build(ctx):
                 rest = [(q, e) for q, e in drv if q is not q0[0]]
                 q1 = max(rest, key=lambda qe: -(d0[0] * dir_at_node(*qe)[0] + d0[1] * dir_at_node(*qe)[1]) + qe[0].rank * 0.2)
                 majors = [q0[0], q1[0]]
+            # mapped priority beats the road-class guess: an arm with its own give way / stop node is never the
+            # through route; the straightest pair of the arms without one is
+            given = {q.idx for q, e in drv if (q.idx, e) in gw_arms}
+            if any(q.idx in given for q in majors):
+                free = [(q, e) for q, e in drv if q.idx not in given]
+                if len(free) >= 2:
+                    pairs = [(a, b) for k, a in enumerate(free) for b in free[k + 1:]]
+                    a, b = max(pairs, key=lambda ab: -sum(u * v for u, v in zip(dir_at_node(*ab[0]), dir_at_node(*ab[1]))) +
+                               0.1 * (ab[0][0].rank + ab[1][0].rank))
+                    majors = [a[0], b[0]]
+                    st["priority_from_osm_control"] += 1
+                elif len(free) == 1:
+                    majors = [free[0][0]]
+                    st["priority_from_osm_control"] += 1
         majors_at[nid] = majors
         maj_half = max((q.width for q in majors), default=6.0) / 2
         for p, at_end in drv:
@@ -573,7 +628,7 @@ def build(ctx):
                     A, Bp = ab
                     back_dir = (-geo[3][0], -geo[3][1])
                     st["infer_giveway_aligned_to_kerb"] += 1
-            is_stop = nid in stop_nodes
+            is_stop = nid in stop_nodes or (p.idx, at_end) in stop_arms
             if is_stop:                                  # 1002.1 stop line + STOP legend
                 paint_line(ctx, [A, Bp], 0.3, None, p.zf, W)
                 tp, _ = walk(p, at_end, back + 3.5)
@@ -809,6 +864,8 @@ def build(ctx):
     # ------------------------------------------------------------------ 5. traffic calming (OSM): humps, tables, cushions
     for nid, t in ctx.pt_tags.items():
         tc = t.get("traffic_calming")
+        if tc == "choked_cushion":                       # a cushion in a narrowing (Brionne Gardens): the cushion is real
+            tc = "cushion"
         if tc not in ("hump", "bump", "table", "cushion", "yes") or nid not in ctx.node_piece:
             continue
         p, i = ctx.node_piece[nid]
@@ -918,6 +975,21 @@ def build(ctx):
             placed_signs.append((isl[0], isl[1], v))
             st["signs_from_mapillary"] += 1
             continue
+        if "tw-chevron" in v or v == "regulatory--turn-left--g1" and "raw" in r:
+            # boards facing the approach across a roundabout island or the outside of a bend: they stand where they
+            # were seen, beyond the end of the approach road, not beside it
+            rx_, ry_ = r["raw"]
+            hit = idx.nearest(rx_, ry_, 12.0)
+            if hit is not None and (rx_ - x0) * tx + (ry_ - y0) * ty > -8:
+                qx_, qy_ = hit[4]
+                dx_, dy_ = rx_ - qx_, ry_ - qy_
+                L_ = math.hypot(dx_, dy_) or 1.0
+                n_ = r["n"] or (-tx, -ty)
+                if sign(ctx, face, rx_, ry_, ctx.hs(rx_, ry_), n_[0], n_[1], push=(dx_ / L_, dy_ / L_), kind=v, road=p,
+                        rank=10 + r["n_img"]) is not None:
+                    placed_signs.append((rx_, ry_, v))
+                    st["signs_boards_at_seen_position"] += 1
+                continue
         # kerb: UK signs stand on the near side unless clearly photographed on the off side
         right = r["lat"] < -(p.width / 2 + 1.0)
         s_ = -1 if right else 1
@@ -947,7 +1019,12 @@ def build(ctx):
     # ------------------------------------------------------------------ 6b. traffic islands (refuges)
     kl_face = U.mapillary_face("regulatory--keep-left--g1")
     built = []
+    fn_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "islands_rejected.json")
+    not_there = [(e_["x"], e_["y"]) for e_ in json.load(open(fn_))] if os.path.exists(fn_) else []     # looked at photos
     for p, x, y, src_ in sorted(refuges, key=lambda r: r[3] != "osm"):          # OSM position first, signs join it
+        if src_.startswith("mly") and any(math.hypot(x - a, y - b) < 25 for a, b in not_there):
+            st["refuge_rejected_by_hand"] += 1
+            continue
         if any(math.hypot(x - a, y - b) < 20 for a, b in built):
             st["refuge_merged"] += 1
             continue
@@ -977,7 +1054,7 @@ def build(ctx):
             built.append((cx, cy))
             st["refuge_islands_mini_arm"] += 1
             continue
-        if p.oneway or p.roundabout or p.width < REFUGE_MIN_W:
+        if p.oneway or p.roundabout or p.width < (5.4 if p.rank >= 5 else REFUGE_MIN_W):
             st["refuge_road_too_narrow_" + src_] += 1
             continue
         if src_ == "mly" and near_any(jn_pts, x, y, 25):
@@ -989,6 +1066,9 @@ def build(ctx):
         need = len_ / 2 + T_ + 3.0
         if Lp < 2 * need:
             st["refuge_piece_too_short_" + src_] += 1
+            continue
+        if abs(min(max(s_, need), Lp - need) - s_) > 12:      # it would stand somewhere else than it was seen
+            st["refuge_no_room_where_seen"] += 1
             continue
         s_ = min(max(s_, need), Lp - need)
         cx, cy = INF.sub_polyline(p.pts, s_, s_ + 0.01)[0]
@@ -1105,8 +1185,23 @@ def build(ctx):
                 placed_signs.append((pt[0], pt[1], "speedterm"))
                 st["rule_signs_speed"] += 1
 
+    # ------------------------------------------------------------------ 7a. legal restrictions (regulations.py)
+    def near_same(x, y, kind, r, u):
+        fam = INF.sign_family(kind)[0]
+        return any(INF.sign_family(s_["kind"])[0] == fam and math.hypot(s_["x"] - x, s_["y"] - y) < r and
+                   s_["nx"] * -u[0] + s_["ny"] * -u[1] > 0.5 for s_ in ctx.sign_queue)
+
+    def place_reg(face, kind, p, x, y, u, s_):
+        lx, ly = -u[1], u[0]
+        pave = p.pave_l or p.pave_r
+        off = p.width / 2 + (p.pw * 0.8 if pave else 0.7)
+        a, b = x + lx * s_ * off, y + ly * s_ * off
+        return sign(ctx, face, a, b, ctx.hs(a, b) + (0.12 if pave else 0.0), -u[0], -u[1], push=(lx * s_, ly * s_),
+                    kind=kind, road=p, rank=8) is not None
+    REG.regulation_signs(ctx, idx, place_reg, near_same, st)
+
     # ------------------------------------------------------------------ 7b. draw the signs: duplicates / contradictions out
-    stop_pts = [ctx.nodepos[n] for n in stop_nodes if n in ctx.nodepos]
+    stop_pts = [ctx.nodepos[n] for n in stop_nodes | stop_arm_nodes if n in ctx.nodepos]
     flush_signs(ctx, lambda s_: any(math.hypot(s_["x"] - a, s_["y"] - b) < 35 for a, b in stop_pts))
 
     # ------------------------------------------------------------------ 8. hand corrections (data/overrides.json)
@@ -1270,6 +1365,10 @@ def refuge(ctx, p, cx, cy, ux, uy, keep_left_face, T=12.0, length=REFUGE_LEN):
     lx, ly = -uy, ux
     a = max(0.9, min(1.8, p.width - 6.0)) / 2              # half-width of the island
     h = length / 2
+    if p.width < REFUGE_MIN_W + 0.2:                       # the road is widened round an island: 3.1 m lanes past it
+        p.widen = getattr(p, "widen", None) or []
+        p.widen.append((cx, cy, ux, uy, h, T, (REFUGE_MIN_W + 0.2) / 2))
+        ctx.stats["refuge_road_widened"] += 1
     mesh, mox, moy = ctx.tiles.get(cx, cy)
     # outline: rectangle with rounded (half-octagon) noses
     ring = []
@@ -1383,6 +1482,17 @@ def refine_mapillary(detail_path, raw, pieces, proj, inb, stats):
     if not os.path.exists(detail_path):
         return None
     det = json.load(open(detail_path))
+    # signs Mapillary found but could not name, named from their photos (read_signs.py, checked by eye)
+    lab_, sg_ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "sign_labels.json"), \
+        os.path.join(os.path.dirname(detail_path), "mapillary_signs.json")
+    if detail_path.endswith("mapillary_detail.json") and os.path.exists(lab_) and os.path.exists(sg_):
+        names = json.load(open(lab_))
+        n0 = len(det)
+        for f in json.load(open(sg_)):
+            v = U.label_value(names.get(str(f["id"]), ""))
+            if v and f.get("geometry"):
+                det.append(dict(f, object_value=v))
+        stats["mly_named_from_photos"] = len(det) - n0
     idx = PieceIndex(pieces)
     # all camera positions with capture times (imagery coverage, for staleness)
     cams_all = defaultdict(list)                  # 25 m grid cell -> [(x, y, t_ms)]

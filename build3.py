@@ -25,9 +25,12 @@ import inference
 import structures
 import uk_signs
 import overrides
+import lanes
+import observed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GRIDS = os.path.join(HERE, "cache3")
+OBSERVED = os.path.join(GRIDS, "survey", "observed.json")          # what the street photos show (road_observations.py)
 CACHE = os.environ.get("TW_OSM_CACHE") or GRIDS
 VENDOR = os.path.join(HERE, "vendor")
 BUILD = os.path.join(HERE, "build")
@@ -942,6 +945,8 @@ def speed_limit(t, hw, urban, oneway):
         return 40 * MPH if not urban else 30 * MPH
     if hw in ("living_street",):
         return 10 * MPH
+    if hw == "residential" or t.get("lit") == "yes":
+        return 30 * MPH                 # street lights = restricted road (Highway Code rule 124) unless signed
     if hw == "service":
         return (5 if t.get("service") in ("driveway", "parking_aisle", "drive-through") else 15) * MPH
     if hw == "track":
@@ -950,11 +955,15 @@ def speed_limit(t, hw, urban, oneway):
         return (40 if hw == "trunk" else 30) * MPH
     if hw == "trunk":
         return (70 if oneway else 60) * MPH
-    if hw in ("primary", "secondary"):
-        return 60 * MPH
-    if hw == "tertiary":
-        return 50 * MPH
-    return 40 * MPH                     # rural lanes: national limit applies, nobody drives them at 60
+    return 60 * MPH                     # national limit on every unlit single carriageway, lanes included
+
+
+def ai_speed(p):
+    """What the AI is told (m/s). Signs and markings show the legal limit (p.mph); nobody drives a lane at 60."""
+    if p.hw in ("unclassified", "tertiary", "residential", "secondary") and p.speed > 40 * MPH:
+        cap = 30 if p.width < 4.5 else 40 if p.width < 5.5 else 50
+        return min(p.speed, cap * MPH)
+    return p.speed
 
 
 def lane_split(t, lanes, oneway):
@@ -1158,6 +1167,7 @@ def build_pieces(density):
                         # what the AI navgraph needs
                         p.way_sign = -1 if t.get("oneway") == "-1" else 1      # piece order vs OSM way order
                         p.speed = speed_limit(t, hw, p.urban, oneway)
+                        p.mph_src = "osm" if (t.get("maxspeed") or t.get("maxspeed:type")) else "default"
                         drv = DRIVABILITY.get(hw, 0.5)
                         if hw == "service" and t.get("service") in ("driveway", "parking_aisle", "drive-through"):
                             drv = 0.1
@@ -2737,6 +2747,7 @@ def main():
                 new_.append((q_[0] + n_[0] * sh_ * f_, q_[1] + n_[1] * sh_ * f_))
             p.pts = new_
             stats["centrelines_corrected"] += 1
+    observed.apply_widths(OBSERVED, pieces, stats)             # kerb to kerb as seen in the street photos
     ww = overrides.way_widths()                                # hand-set widths (review tool) beat every measurement
     for p in pieces:
         if p.drivable and p.way in ww:
@@ -3726,6 +3737,8 @@ def main():
     if DT_SPANS is not None:
         print(f"  D-TRO: {len(dtro_rows)} provisions, {len(DT_SPANS)} kerb sides with restrictions or bays")
 
+    lanes.bus_lanes(dtro_rows, pieces, stats)
+
     def mk(x, y, w):
         return [rnd(x), rnd(y), rnd(zctx[0](x, y)), w]
     for p in pieces:
@@ -3736,7 +3749,7 @@ def main():
             # node order: on a left-hand-traffic map the forward lanes are the LEFT ones. (v3 had this backwards,
             # which sent the AI the wrong way down every one-way street.)
             extra = {"drivability": p.driv, "oneWay": bool(p.oneway), "autoLanes": False, "autoJunction": False,
-                     "lanesLeft": p.lf, "lanesRight": p.lb, "speedLimit": f"{p.speed:.3f}"}
+                     "lanesLeft": p.lf, "lanesRight": p.lb, "speedLimit": f"{ai_speed(p):.3f}"}
             if p.gated:
                 extra["gatedRoad"] = True
         if p.deck is not None:
@@ -3767,6 +3780,9 @@ def main():
                                "tw_concrete", skirt=0.0, top_scale=1.0)
         else:
             nodes = [mk(x, y, p.width) for x, y in p.pts]
+            if getattr(p, "bus", None):              # the AI's road leaves the bus lane out
+                q_ = lanes.shifted(p, p.pts, normals, meet=12.0)
+                nodes = [mk(x, y, p.width - 2 * math.dist((x, y), o)) for (x, y), o in zip(q_, p.pts)]
         groups["roads_" + p.hw].append(decal("roads_" + p.hw, p.mat, nodes, p.prio,
                                              16 if p.mat != "tw_paving" else 5, extra=extra))
         stats["road_decals"] += 1
@@ -3784,12 +3800,20 @@ def main():
                     for a_, b_ in zip(ln, ln[1:]):
                         acc.append(acc[-1] + math.dist(a_, b_))
                     dest.append((p, sgn, ln, [any(s0 <= d <= s1 for s0, s1 in span) for d in acc]))
-        if p.rank >= 6 and (not p.urban or p.speed >= 17.5):      # 40 mph+ roads have edge lines in town too
+        edge_rule = p.rank >= 6 and (not p.urban or p.speed >= 17.5)      # 40 mph+ roads have edge lines in town too
+        if not p.roundabout:
             for sgn in (1, -1):
+                seen_ = observed.edge_lines(OBSERVED, p, sgn, rs, stats)      # as photographed, else by rule
+                if not edge_rule and True not in seen_:
+                    continue
                 ln = offset_line(rs, sgn * (p.width / 2 - 0.3))
-                keep = [not carriage.inside(x, y, 0.1, exclude=p.idx) for x, y in ln]
+                keep = [(edge_rule if o is None else o) and not carriage.inside(x, y, 0.1, exclude=p.idx)
+                        for (x, y), o in zip(ln, seen_)]
                 for run in runs_where(ln, keep):
                     paint_mesh(tiles, run, 0.12, p.zf)
+                    stats["edge_line_m"] += int(polyline_len(run))
+        if edge_rule:
+            pass
         elif DT_SPANS is None and p.urban and p.rank >= 2 and not p.roundabout and \
                 (p.centre < 1300 or (p.rank >= 5 and p.centre < 2200)):
             # Double yellow lines. OSM parking tags win; otherwise only main roads (secondary and up) in the town
@@ -3848,7 +3872,8 @@ def main():
     uk_road.build(uk_road.Ctx(
         pieces=pieces, ends_at=ends_at, tiles=tiles, groups=groups, decal=decal, pt_tags=pt_tags, nodepos=nodepos,
         node_piece=node_piece, mly=mly, mref=mref, carriage=carriage, stats=stats, sig_junctions=sig_junctions,
-        bld=bld_mask, mask_at=mask_at, sign_log=sign_log,
+        bld=bld_mask, mask_at=mask_at, sign_log=sign_log, dtro_rows=dtro_rows,
+        observed=OBSERVED if os.path.exists(OBSERVED) else None,
         boxes=json.load(open(os.path.join(HERE, "data", "box_junctions.json"))) if os.path.exists(os.path.join(HERE, "data", "box_junctions.json")) else [],
         hatched=hatched_centres(), parking=parking_rings,
         resample=resample, normals=normals, offset_line=offset_line, polyline_len=polyline_len, inb=inb,

@@ -188,6 +188,10 @@ def build(c):
                 level.append(ln.buffer(p.width / 2, cap_style="flat"))
                 continue
             road.append(ln.buffer(p.width / 2, cap_style="flat", join_style="round"))
+            for cx, cy, ux, uy, h, T, hw in getattr(p, "widen", None) or ():          # bulge round a traffic island
+                w0 = p.width / 2 - 0.05
+                road.append(Polygon([(cx + ux * a + -uy * b, cy + uy * a + ux * b) for a, b in (
+                    (-h - T, -w0), (-h - 1, -hw), (h + 1, -hw), (h + T, -w0), (h + T, w0), (h + 1, hw), (-h - 1, hw), (-h - T, w0))]))
             if p.pave_l or p.pave_r:
                 mid = p.pts[len(p.pts) // 2]
                 town = p.centre < 1300 or c.density_at(*mid) > 0.14
