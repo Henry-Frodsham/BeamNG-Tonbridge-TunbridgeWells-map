@@ -15,6 +15,8 @@ import numpy as np
 import pyproj
 from pyproj import Transformer
 from scipy import ndimage
+import cycle_boxes
+import direction_signs
 import uk_road
 import walkways
 import streetscape
@@ -600,7 +602,10 @@ def write_dae(path, mesh, name="mesh"):
         n = len(P)
         g = f"g{k}"
         o.append(f'<geometry id="{g}" name="{g}"><mesh>\n<source id="{g}p"><float_array id="{g}pa" count="{n*3}">')
-        o.append(" ".join(f"{a:.2f} {b:.2f} {cc:.2f}" for a, b, cc in P))
+        if m.startswith("tw_sign_"):             # sign faces: layers 4 mm apart, strokes 1 cm wide
+            o.append(" ".join(f"{a:.4f} {b:.4f} {cc:.4f}" for a, b, cc in P))
+        else:
+            o.append(" ".join(f"{a:.2f} {b:.2f} {cc:.2f}" for a, b, cc in P))
         o.append(f'</float_array><technique_common><accessor source="#{g}pa" count="{n}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>\n')
         o.append(f'<source id="{g}n"><float_array id="{g}na" count="{n*3}">')
         o.append(" ".join(f"{a:.2f} {b:.2f} {cc:.2f}" for a, b, cc in N))
@@ -1358,6 +1363,7 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats, mly=None):
         ids[0] += 1
         return ids[0]
     ctrl_by_key, controllers, sequences, instances, statics, markings = {}, [], [], [], [], []
+    boxes = cycle_boxes.load()
 
     def controller(slot, green, red=2.0, dummy=False):
         key = (slot, green, red, dummy)
@@ -1423,6 +1429,11 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats, mly=None):
                 p = a["p"]
                 ux, uy = a["ux"], a["uy"]
                 lx, ly = -uy, ux                          # left of the direction of travel (UK: the near side)
+                box, fwd = cycle_boxes.match(boxes, a["x"], a["y"], ux, uy)
+                front = (a["x"] + ux * fwd, a["y"] + uy * fwd)
+                if box:                                   # vehicles stop behind the cycle box, the signal stands at its front
+                    boxes.remove(box)
+                    a["x"], a["y"] = front[0] - ux * box["depth"], front[1] - uy * box["depth"]
                 lane = 0.0 if p.oneway else p.width / 4
                 sx, sy = a["x"] + lx * lane, a["y"] + ly * lane
                 name = f"tw_sig_{gi}_{slot}_{k}"
@@ -1432,17 +1443,19 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats, mly=None):
                 # primary signal on the near-side kerb just past the stop line
                 near_pave = p.pave_l if a["sgn"] == 1 else p.pave_r
                 side = p.width / 2 + (p.pw * 0.6 if near_pave else 0.7)
-                hx, hy = a["x"] + lx * side + ux * 0.8, a["y"] + ly * side + uy * 0.8
-                hz = p.zf(a["x"] + lx * (p.width / 2 - 0.3), a["y"] + ly * (p.width / 2 - 0.3)) + (0.12 if near_pave else 0.0)
+                hx, hy = front[0] + lx * side + ux * 0.8, front[1] + ly * side + uy * 0.8
+                hz = p.zf(front[0] + lx * (p.width / 2 - 0.3), front[1] + ly * (p.width / 2 - 0.3)) + (0.12 if near_pave else 0.0)
                 head(name, hx, hy, hz, ux, uy)
                 if p.oneway and (p.lf >= 2 or p.width >= 7.5):        # off-side repeater on multi-lane one-ways
-                    hx2, hy2 = a["x"] - lx * side + ux * 0.8, a["y"] - ly * side + uy * 0.8
+                    hx2, hy2 = front[0] - lx * side + ux * 0.8, front[1] - ly * side + uy * 0.8
                     head(name, hx2, hy2, hz, ux, uy)
                 # stop line across the lanes this signal controls
                 e0 = -(p.width / 2 - 0.2) if p.oneway else 0.15
                 e1 = p.width / 2 - 0.2
                 pa_, pb_ = (a["x"] + lx * e0, a["y"] + ly * e0), (a["x"] + lx * e1, a["y"] + ly * e1)
                 paint_mesh(tiles, [pa_, pb_], 0.3, p.zf, step=0.5)
+                if box:
+                    cycle_boxes.paint(tiles, resample, normals, p, box, front[0], front[1], ux, uy, e0, e1, stats)
                 stats["signal_approaches"] += 1
         if len(phases) == 1 and not shuttle:
             cid = controller("ped", 12.0, dummy=True)       # pedestrian stage: everything red
@@ -1450,6 +1463,7 @@ def build_signals(pieces, ends_at, pt_tags, tiles, stats, mly=None):
         sequences.append({"id": seq_id, "name": f"tw_seq_{gi}", "ignoreTimer": False, "phases": ph_json,
                           "startDisabled": False, "startTime": 0})
         stats["signal_junctions" if is_jn else "signal_crossings_standalone"] += 1
+    stats["cycle_boxes_unplaced"] += len(boxes)
     sig_junctions = {a["jn"] for a in apps if a["jn"] is not None}
     return ({"instances": instances, "controllers": controllers, "sequences": sequences},
             statics, markings, sig_junctions)
@@ -1612,9 +1626,11 @@ def static_materials():
     add(pbr("tw_rail", f"{T}/metal/metal_galvanized", "t_metal_galvanized_01", has_ao=False, nm=False, rough=False,
             tint=(0.45, 0.42, 0.4)))
     for nm_, col in (("tw_paint_white", (1.0, 1.0, 0.98)), ("tw_paint_yellow", (1.0, 0.78, 0.12)),
+                     ("tw_paint_red", (0.42, 0.13, 0.1)),
                      ("tw_sign_white", (0.95, 0.95, 0.95)), ("tw_sign_red", (0.75, 0.05, 0.06)),
                      ("tw_sign_black", (0.03, 0.03, 0.03)), ("tw_sign_blue", (0.02, 0.2, 0.62)),
                      ("tw_sign_yellow", (1.0, 0.75, 0.0)), ("tw_sign_green", (0.05, 0.6, 0.2)),
+                     ("tw_sign_dgreen", (0.0, 0.3, 0.17)), ("tw_sign_brown", (0.34, 0.12, 0.05)),
                      ("tw_sign_back", (0.45, 0.46, 0.47)), ("tw_beacon", (1.0, 0.62, 0.05))):
         add(pbr(nm_, f"{T}/concrete/concrete_painted", "t_concrete_painted", tint=col, has_ao=False, nm=False))
     M["tw_beacon"]["Stages"][0].update({"emissive": True, "emissiveFactor": [1.0, 0.55, 0.05], "emissiveIntensityNits": 600})
@@ -3880,7 +3896,8 @@ def main():
         point_at_dist_from_end=point_at_dist_from_end, hs=hs,
         urban=lambda x, y: density_at(density, x, y) > 0.04,
         mk=lambda x, y, w, zf: [rnd(x), rnd(y), rnd(zf(x, y)), w],
-        signmat={k: "tw_sign_" + k for k in ("white", "red", "black", "blue", "yellow", "green")}))
+        signmat={k: "tw_sign_" + k for k in ("white", "red", "black", "blue", "yellow", "green", "dgreen",
+                                                   "brown")}))
     json.dump(sign_log, open(os.path.join(HERE, "signs_debug.json"), "w"))
     dump_review(pieces)
     print("  " + ", ".join(f"{k} {int(v)}" for k, v in sorted(stats.items()) if any(
@@ -4002,7 +4019,7 @@ def main():
     def hedge(pts, height=1.9, thick=0.9, trees=False):
         rs = resample(pts, 4.0)
         keep = [not carriage.inside(x, y, thick / 2 + 0.3) and not mask_at(bld_mask, x, y) and not mask_at(water_mask, x, y)
-                for x, y in rs]
+                and not direction_signs.in_sight(x, y) for x, y in rs]
         for run in runs_where(rs, keep):
             if polyline_len(run) < 4:
                 continue
@@ -4238,6 +4255,10 @@ def main():
                 forest.add(n, x, y, hs(x, y) - 0.15, s_, rng=veg_rng)
                 stats["canopy_fill_trees"] += 1
         del occ, can, near
+    for typ, lst in forest.inst.items():         # the signs were photographed from the road: nothing grows in front of them
+        n_ = len(lst)
+        lst[:] = [o for o in lst if not direction_signs.in_sight(o["pos"][0], o["pos"][1], pad=1.5, reach=25.0)]
+        stats["trees_cleared_before_signs"] += n_ - len(lst)
     stats["forest_items"] = forest.count()
 
     # ---- terrain file

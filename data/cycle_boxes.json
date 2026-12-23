@@ -1,0 +1,9 @@
+[
+{"where": "High Street southbound at Bordyke", "x": 622.3, "y": 4323.6, "dir": [-0.268, -0.963], "depth": 4.5, "surface": null, "lead_in": 0, "evidence": "street photo 2026-02 and aerial; second line hidden by a car in the aerial photo, depth assumed"},
+{"where": "High Street northbound at Bordyke", "x": 606.1, "y": 4266.5, "dir": [0.259, 0.966], "depth": 5.0, "surface": null, "lead_in": 25, "evidence": "street photos 2026-02 (both lines, symbol, dashed lead-in lane)"},
+{"where": "Portman Park at London Road", "x": 675.3, "y": 4476.3, "dir": [-0.944, 0.331], "depth": 5.4, "surface": null, "lead_in": 0, "evidence": "aerial photo only (both lines, symbol)"},
+{"where": "Quarry Hill Road northbound at the station", "x": 262.7, "y": 3378.2, "dir": [0.493, 0.87], "depth": 4.2, "surface": null, "lead_in": 4, "evidence": "street photo 2026-03 and aerial"},
+{"where": "Quarry Hill Road southbound at the station", "x": 283.4, "y": 3406.6, "dir": [-0.53, -0.848], "depth": 4.0, "surface": null, "lead_in": 0, "evidence": "street photo 2026-03 and aerial"},
+{"where": "Cannon Lane at Hadlow Road", "x": 1061.7, "y": 4401.5, "dir": [-0.741, 0.672], "depth": 5.4, "surface": "red", "lead_in": 0, "evidence": "street photo 2026-03 and aerial (worn red surface)"},
+{"where": "A26 St John's Road / London Road", "x": -306.5, "y": -795.9, "dir": [-0.179, 0.984], "depth": 4.8, "surface": null, "lead_in": 0, "evidence": "aerial photo only (both lines, symbol)"}
+]

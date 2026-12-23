@@ -14,6 +14,8 @@ All geometry is flat-coloured mesh (see uk_signs.py), carriageway markings are v
 import json, linecache, math, os, sys
 from collections import defaultdict
 import uk_signs as U
+import cycle_boxes
+import direction_signs as DS
 import overrides as OV
 import inference as INF
 import regulations as REG
@@ -297,7 +299,7 @@ def paint_line(ctx, pts, width, pattern, z_of, mat, lift=0.04, phase=0.0, step=1
 
 
 def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=None, keep=False, kind=None, road=None,
-         rank=0, origin=None, fits=None):
+         rank=0, origin=None, fits=None, posts=0.0):
     """Free-standing sign: face polygons on a plate facing (nx, ny), on a grey post. push = outward direction (away
     from the carriageway): the post is moved along it until it stands clear of every road and building, or the sign is
     dropped if there is no room. Returns plate top height (None if dropped).
@@ -365,7 +367,11 @@ def sign(ctx, face, x, y, gz, nx, ny, bottom=None, pole=True, push=None, back=No
     if pole:
         top = cz + y1
         meshc, cox, coy = ctx.tiles.get(x, y)
-        meshc.box("tw_sign_post", x - cox, y - coy, gz - 0.3, top - 0.05, 0.038, 0.038, math.atan2(ny, nx), s=0.5)
+        for o_ in ((-posts, posts) if posts else (0.0,)):       # wide plates stand on two posts
+            a_, b_ = x + rx * o_, y + ry * o_
+            g_ = min(gz, ctx.hs(a_, b_)) if posts else gz
+            r_ = 0.057 if posts else 0.038
+            meshc.box("tw_sign_post", a_ - cox, b_ - coy, g_ - 0.3, top - 0.05, r_, r_, math.atan2(ny, nx), s=0.5)
     ctx.stats["signs"] += 1
     if hasattr(ctx, "sign_log"):
         ctx.sign_log.append((round(x, 2), round(y, 2), round(nx, 3), round(ny, 3)))
@@ -795,6 +801,10 @@ def build(ctx):
         fast = p.speed > 18.5
         if v in arrow_kind:
             L = 6.0 if fast else 4.5
+            back_ = cycle_boxes.behind_line(cx_, cy_, tx, ty, L)
+            if back_:
+                cx_, cy_ = cx_ - tx * back_, cy_ - ty * back_
+                st["arrows_moved_behind_cycle_box"] += 1
             ground(ctx, U.arrow_glyph(arrow_kind[v], L, 0.6), cx_ - tx * L / 2, cy_ - ty * L / 2, tx, ty, p.zf, W)
             st["arrows"] += 1
         elif v in texts:
@@ -1202,7 +1212,12 @@ def build(ctx):
 
     # ------------------------------------------------------------------ 7b. draw the signs: duplicates / contradictions out
     stop_pts = [ctx.nodepos[n] for n in stop_nodes | stop_arm_nodes if n in ctx.nodepos]
+    DS.drop_embedded(ctx.sign_queue, st)
     flush_signs(ctx, lambda s_: any(math.hypot(s_["x"] - a, s_["y"] - b) < 35 for a, b in stop_pts))
+
+    # ------------------------------------------------------------------ 7c. direction signs read from the photos
+    ctx.overrides_erased = lambda x, y: OV.erased(x, y, "signs")
+    DS.place(ctx, idx, sign)
 
     # ------------------------------------------------------------------ 8. hand corrections (data/overrides.json)
     apply_overrides(ctx, idx)

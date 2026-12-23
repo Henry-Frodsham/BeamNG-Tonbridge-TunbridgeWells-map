@@ -8,6 +8,7 @@
     where LIDAR shows a wall or hedge, because many UK front gardens are open. Boundaries stop at buildings, roads,
     paths, railways and water.
 """
+import direction_signs as DS
 import json, math, os
 from collections import defaultdict
 
@@ -250,7 +251,8 @@ def build_boundaries(c, parcels):
             j, i = c.px_index(x, y)
             pav.append(bool(paved[j, i]) if paved is not None else False)
             rd = road_dist(x, y)
-            ok = rd > 0.5 and not c.bld[j, i] and not c.water[j, i] and not c.rail[j, i] and not c.path_mask[j, i]
+            ok = rd > 0.5 and not c.bld[j, i] and not c.water[j, i] and not c.rail[j, i] and not c.path_mask[j, i] and \
+                not DS.in_sight(x, y)
             keep.append(ok)
             cls_h.append(c.veg_mx[j, i] >= 1 and 0.9 <= c.chm_mx[j, i] <= 5.0)
             cls_s.append(c.veg_mx[j, i] == 0 and 0.7 <= c.nds_mx[j, i] <= 2.6)
