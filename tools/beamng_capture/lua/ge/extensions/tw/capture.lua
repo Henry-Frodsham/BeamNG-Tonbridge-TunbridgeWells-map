@@ -110,7 +110,8 @@ function M.onUpdate(dtReal)
       state, t = 'shot', 0
     end
   elseif state == 'shot' then
-    if t > 1.5 then state = 'next' end
+    -- the picture is written some frames later: moving on early gave every job the last job's view (0.41)
+    if (t > 1.5 and FS:fileExists('/screenshots/tw_capture/' .. cfg.jobs[idx].name .. '.png')) or t > 45 then state = 'next' end
   end
 end
 

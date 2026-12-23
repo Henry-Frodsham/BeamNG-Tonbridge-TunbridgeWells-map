@@ -10,7 +10,9 @@ texture/terrain/mesh quality raised to High for the session and restored afterwa
 Close BeamNG before `run`; it is started with -level tunbridge_wells -onLevelLoad_ext tw_capture."""
 import sys, os, json, math, subprocess, time, glob
 from PIL import Image, ImageDraw
-USER = os.path.join(os.environ["LOCALAPPDATA"], "BeamNG", "BeamNG.drive", "current")
+# BEAMNG_USERPATH = a separate user folder for test runs (mods and settings of the real one are then never touched)
+USERPATH = os.environ.get("BEAMNG_USERPATH")
+USER = os.path.join(USERPATH or os.path.join(os.environ["LOCALAPPDATA"], "BeamNG", "BeamNG.drive"), "current")
 GAME = os.environ.get("BEAMNG_EXE", r"D:\SteamLibrary\steamapps\common\BeamNG.drive\Bin64\BeamNG.drive.x64.exe")
 JOBS = os.path.join(USER, "tw_capture", "jobs.json")
 SHOTS = os.path.join(USER, "screenshots", "tw_capture")
@@ -55,11 +57,17 @@ def run():
     if tmp != orig:
         json.dump(tmp, open(sp, "w"), indent=2)
     try:
-        proc = subprocess.Popen([GAME, "-level", "tunbridge_wells", "-onLevelLoad_ext", "tw_capture", "-nosteam"],
+        proc = subprocess.Popen([GAME, "-level", "tunbridge_wells", "-onLevelLoad_ext", "tw_capture", "-nosteam"]
+                                + (["-userpath", USERPATH] if USERPATH else []),
                                 cwd=os.path.dirname(os.path.dirname(GAME)))
         n = len(json.load(open(JOBS))["jobs"])
         t0 = time.time()
+        limit = float(os.environ.get("CAP_TIMEOUT", 540))
         while not os.path.exists(done):
+            if proc.poll() is not None or time.time() - t0 > limit:
+                print("game closed" if proc.poll() is not None else "timed out", "before the captures were done")
+                proc.kill()                                   # only the game this script started
+                break
             time.sleep(10)
             k = len(glob.glob(os.path.join(SHOTS, "*.png")))
             print(f"{time.time() - t0:5.0f}s  {k}/{n} shots", flush=True)
@@ -68,7 +76,7 @@ def run():
                 break
             time.sleep(2)
         else:
-            subprocess.run(["taskkill", "/F", "/IM", "BeamNG.drive.x64.exe"], capture_output=True)
+            proc.kill()
             time.sleep(3)
     finally:
         cur = json.load(open(sp))
