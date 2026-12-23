@@ -17,6 +17,10 @@ if OBJECTS:                                   # street furniture for streetscape
               "object--bollard", "object--traffic-cone", "object--fire-hydrant", "object--banner"]
     OUT = os.path.join(CACHE, "mapillary_objects")
     os.makedirs(OUT, exist_ok=True)
+elif "--signs" in sys.argv:                    # signs Mapillary could not name (named by read_signs.py)
+    VALUES = ["object--traffic-sign--front"]
+    OUT = os.path.join(CACHE, "mapillary_signs")
+    os.makedirs(OUT, exist_ok=True)
 else:
     VALUES = sorted({f["object_value"] for f in base if f["object_value"].startswith(
         ("regulatory--", "warning--", "information--parking", "information--dead-end", "complementary--", "marking--discrete--",
@@ -77,9 +81,10 @@ def main():
             done[0] += 1
             if done[0] % 50 == 0:
                 print(f"  {done[0]}/{len(jobs)}  {len(allf)}", flush=True)
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(12) as ex:
         list(ex.map(run, jobs))
-    json.dump(list(allf.values()), open(os.path.join(CACHE, "mapillary_objects.json" if OBJECTS else "mapillary_detail.json"), "w"))
+    name = "mapillary_objects.json" if OBJECTS else "mapillary_signs.json" if "--signs" in sys.argv else "mapillary_detail.json"
+    json.dump(list(allf.values()), open(os.path.join(CACHE, name), "w"))
     print("done", len(allf), flush=True)
 
 

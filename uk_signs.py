@@ -51,6 +51,10 @@ FONT = {
     "Y": [[(0, 7), (2, 3.5), (4, 7)], [(2, 3.5), (2, 0)]],
     "Z": [[(0, 7), (4, 7), (0, 0), (4, 0)]],
     " ": [],
+    "'": [[(2, 7), (2, 5)]],
+    '"': [[(1.2, 7), (1.2, 5)], [(2.8, 7), (2.8, 5)]],
+    ".": [[(1.8, 0), (2.2, 0)]],
+    "-": [[(0.6, 3.5), (3.4, 3.5)]],
 }
 
 
@@ -345,6 +349,22 @@ def sign_red_ring(d=0.6, symbol=None):
     return out
 
 
+def sign_limit(what, txt=None, d=0.6):
+    """Width (629), height (629.2A) or weight (626.2A) limit: legend between the arrow heads that show the dimension."""
+    r = d / 2
+    out = sign_red_ring(d)
+    if txt:
+        n = max(len(txt), 3)
+        cw = min(d * 0.11, d * 0.5 / n)
+        out.append(("black", 2, text_tris(txt, d * 0.2, char_w=cw, stroke=d * 0.03, gap=cw * 0.3)))
+    a, b = r * 0.74, r * 0.52
+    if what == "width":
+        out.append(("black", 2, [((s * a, -s * r * 0.13), (s * a, s * r * 0.13), (s * (a - r * 0.17), 0)) for s in (-1, 1)]))
+    elif what == "height":
+        out.append(("black", 2, [((s * r * 0.16, s * a), (-s * r * 0.16, s * a), (0, s * b)) for s in (-1, 1)]))
+    return out
+
+
 def sign_blue_disc(d=0.6, legend=None):
     r = d / 2
     out = [("blue", 0, poly_tris(_circle_pts(r))), ("white", 1, ring_tris(0, 0, r * 0.95, r))]
@@ -380,20 +400,61 @@ def sign_dead_end(w=0.5):
 
 def sign_priority_oncoming(w=0.6):
     rect = [(-w / 2, -w / 2), (w / 2, -w / 2), (w / 2, w / 2), (-w / 2, w / 2)]
-    return [("blue", 0, poly_tris(rect)), ("white", 1, _arrow_up(w * 0.65, w * 0.28, cx=w * 0.14)),
-            ("red", 1, _arrow_up(w * 0.5, w * 0.22, cx=-w * 0.16, ang=math.pi))]
+    return [("blue", 0, poly_tris(rect)), ("white", 1, _arrow_up(w * 0.65, w * 0.28, cx=-w * 0.14)),
+            ("red", 1, _arrow_up(w * 0.4, w * 0.2, cx=w * 0.18, ang=math.pi))]
 
 
 def sign_giveway_oncoming(d=0.6):
     r = d / 2
     return [("white", 0, poly_tris(_circle_pts(r))), ("red", 1, ring_tris(0, 0, r * 0.8, r)),
-            ("black", 2, _arrow_up(d * 0.5, d * 0.2, cx=r * 0.25)),
-            ("red", 2, _arrow_up(d * 0.5, d * 0.2, cx=-r * 0.25, ang=math.pi))]
+            ("black", 2, _arrow_up(d * 0.5, d * 0.24, cx=r * 0.27, ang=math.pi)),
+            ("red", 2, _arrow_up(d * 0.5, d * 0.2, cx=-r * 0.27))]
 
 
 WARNING_SYMBOLS = ("side_left", "side_right", "crossroads", "t_junction", "bend_left", "bend_right", "double_bend",
                    "hump", "signals", "roundabout", "narrows", "narrows_left", "narrows_right", "two_way", "danger",
-                   "children", "pedestrians", "uneven", "slippery", "merge_left", "merge_right")
+                   "children", "pedestrians", "uneven", "slippery", "merge_left", "merge_right", "staggered", "deer", "horse",
+                   "zebra", "elderly", "cyclist", "queues")
+
+
+def _person(cx, y0, h, step=0.16, stick=False):
+    """Walking figure, height h, feet at y0."""
+    hip, neck = y0 + h * 0.46, y0 + h * 0.8
+    out = disc_tris(cx, y0 + h * 0.91, h * 0.1, 12)
+    out += thick([(cx, hip), (cx, neck)], h * 0.17)
+    out += thick([(cx - h * step, y0), (cx, hip), (cx + h * step, y0)], h * 0.09)
+    out += thick([(cx - h * 0.17, y0 + h * 0.52), (cx, neck - h * 0.05), (cx + h * 0.17, y0 + h * 0.52)], h * 0.07)
+    if stick:
+        out += thick([(cx - h * 0.2, y0), (cx - h * 0.17, y0 + h * 0.52)], h * 0.035)
+    return out
+
+
+def _quadruped(cx, y0, h, leap):
+    """Body, neck, head and legs of a deer (leaping) or horse."""
+    b = y0 + h * 0.5
+    tilt = h * 0.12 if leap else 0.0
+    out = thick([(cx + h * 0.3, b - tilt), (cx - h * 0.25, b + tilt)], h * 0.22)
+    out += thick([(cx - h * 0.25, b + tilt), (cx - h * 0.4, b + h * 0.32 + tilt)], h * 0.11)
+    out += thick([(cx - h * 0.38, b + h * 0.32 + tilt), (cx - h * 0.56, b + h * 0.24 + tilt)], h * 0.1)
+    k = h * 0.2 if leap else 0.0
+    for x, d in ((0.3, 1), (0.2, 1), (-0.18, -1), (-0.27, -1)):
+        yb = b - tilt if x > 0 else b + tilt
+        out += thick([(cx + x * h, yb), (cx + x * h + d * k, yb - h * (0.42 if leap else 0.5))], h * 0.055)
+    if leap:
+        out += thick([(cx - h * 0.38, b + h * 0.4 + tilt), (cx - h * 0.28, b + h * 0.62 + tilt)], h * 0.04)
+        out += thick([(cx - h * 0.42, b + h * 0.4 + tilt), (cx - h * 0.44, b + h * 0.64 + tilt)], h * 0.04)
+    return out
+
+
+def _car(cx, y0, w):
+    """Rear view of a car."""
+    b = [(cx - w / 2, y0 + w * 0.12), (cx + w / 2, y0 + w * 0.12), (cx + w / 2, y0 + w * 0.42), (cx - w / 2, y0 + w * 0.42)]
+    out = poly_tris(b)
+    out += quad_tris((cx - w * 0.42, y0 + w * 0.42), (cx + w * 0.42, y0 + w * 0.42), (cx + w * 0.3, y0 + w * 0.72), (cx - w * 0.3, y0 + w * 0.72))
+    for q in (-1, 1):
+        x = cx + q * w * 0.36
+        out += quad_tris((x - w * 0.08, y0), (x + w * 0.08, y0), (x + w * 0.08, y0 + w * 0.14), (x - w * 0.08, y0 + w * 0.14))
+    return out
 
 
 def sign_warning(symbol="danger", s=0.75):
@@ -403,7 +464,7 @@ def sign_warning(symbol="danger", s=0.75):
     k = 0.74
     inner = [(p[0] * k, p[1] * k - h * 0.02) for p in tri]
     out = [("red", 0, [tuple(tri)]), ("white", 1, [tuple(inner)])]
-    t = s * 0.045
+    t = s * (0.06 if symbol in ("side_left", "side_right", "crossroads", "t_junction", "staggered") else 0.045)
     cy = -h * 0.06
     L = s * 0.36
     sym = []
@@ -416,8 +477,9 @@ def sign_warning(symbol="danger", s=0.75):
             sym += quad_tris((-L / 2, cy - t), (L / 2, cy - t), (L / 2, cy + t), (-L / 2, cy + t))
         else:
             sgn = -1 if symbol == "side_left" else 1
-            sym += quad_tris((0, cy - t), (sgn * L * 0.42, cy - t), (sgn * L * 0.42, cy + t), (0, cy + t))
-        sym += [((-t * 2.6, cy + L / 2), (t * 2.6, cy + L / 2), (0, cy + L / 2 + t * 3.2))] if symbol != "t_junction" else []
+            x0, x1 = min(0, sgn * L * 0.46), max(0, sgn * L * 0.46)
+            sym += quad_tris((x0, cy - t), (x1, cy - t), (x1, cy + t), (x0, cy + t))
+        sym += [((-t, cy + L / 2), (t, cy + L / 2), (0, cy + L / 2 + t))] if symbol != "t_junction" else []
     elif symbol in ("bend_left", "bend_right", "double_bend"):
         sgn = -1 if symbol == "bend_left" else 1
         pts = [(0, cy - L / 2), (0, cy), (sgn * L * 0.3, cy + L * 0.3)]
@@ -428,8 +490,7 @@ def sign_warning(symbol="danger", s=0.75):
         d0 = (tip[0] - pts[-2][0], tip[1] - pts[-2][1])
         Ld = math.hypot(*d0)
         ux, uy = d0[0] / Ld, d0[1] / Ld
-        sym += [((tip[0] - uy * t * 2.6, tip[1] + ux * t * 2.6), (tip[0] + uy * t * 2.6, tip[1] - ux * t * 2.6),
-                 (tip[0] + ux * t * 3.5, tip[1] + uy * t * 3.5))]
+        sym += [((tip[0] + uy * t, tip[1] - ux * t), (tip[0] + ux * t, tip[1] + uy * t), (tip[0] - uy * t, tip[1] + ux * t))]
     elif symbol in ("hump", "uneven"):
         n = 10
         base = cy - L * 0.25
@@ -448,9 +509,11 @@ def sign_warning(symbol="danger", s=0.75):
             sym += _arrow_up(L * 0.5, L * 0.3, cx=L * 0.3 * math.cos(a), cy=cy + L * 0.3 * math.sin(a), ang=a - math.pi)
     elif symbol in ("narrows", "narrows_left", "narrows_right"):
         for sgn in (-1, 1):
-            far = L * 0.32 if (symbol == "narrows" or (symbol == "narrows_left") == (sgn < 0)) else L * 0.12
-            sym += thick([(sgn * L * 0.32, cy - L / 2), (sgn * L * 0.32, cy - L * 0.1), (sgn * (far * 0.4 if far > L * 0.2 else L * 0.32 * 0.4), cy + L * 0.15),
-                          (sgn * (far * 0.4 if far > L * 0.2 else L * 0.32 * 0.4), cy + L / 2)], t * 1.6)
+            x0, x1 = sgn * L * 0.32, sgn * L * 0.12
+            if symbol == "narrows" or (symbol == "narrows_left") == (sgn < 0):      # this side closes in
+                sym += thick([(x0, cy - L / 2), (x0, cy - L * 0.15), (x1, cy + L * 0.12), (x1, cy + L / 2)], t * 1.4)
+            else:
+                sym += thick([(x1, cy - L / 2), (x1, cy + L / 2)], t * 1.4)
     elif symbol == "two_way":
         sym += _arrow_up(L, L * 0.3, cx=-L * 0.2, cy=cy)
         sym += _arrow_up(L, L * 0.3, cx=L * 0.2, cy=cy, ang=math.pi)
@@ -458,11 +521,76 @@ def sign_warning(symbol="danger", s=0.75):
         sgn = -1 if symbol == "merge_left" else 1
         sym += _arrow_up(L, L * 0.3, cx=0, cy=cy)
         sym += thick([(sgn * L * 0.35, cy - L / 2), (sgn * L * 0.35, cy - L * 0.15), (0, cy + L * 0.15)], t * 1.6)
+    elif symbol == "staggered":
+        sym += quad_tris((-t, cy - L / 2), (t, cy - L / 2), (t, cy + L / 2), (-t, cy + L / 2)) + [((-t, cy + L / 2), (t, cy + L / 2), (0, cy + L / 2 + t))]
+        sym += quad_tris((-L * 0.42, cy + L * 0.02), (0, cy + L * 0.02), (0, cy + L * 0.02 + 2 * t), (-L * 0.42, cy + L * 0.02 + 2 * t))
+        sym += quad_tris((0, cy - L * 0.28), (L * 0.42, cy - L * 0.28), (L * 0.42, cy - L * 0.28 + 2 * t), (0, cy - L * 0.28 + 2 * t))
+    elif symbol == "children":
+        sym += _person(-L * 0.2, cy - L * 0.52, L * 0.98) + _person(L * 0.26, cy - L * 0.52, L * 0.76)
+    elif symbol in ("pedestrians", "zebra"):
+        sym += _person(0, cy - L * (0.36 if symbol == "zebra" else 0.52), L * (0.95 if symbol == "zebra" else 1.1), step=0.2)
+        if symbol == "zebra":
+            for k in range(-2, 3):
+                x = k * L * 0.24
+                sym += quad_tris((x - L * 0.07, cy - L * 0.52), (x + L * 0.07, cy - L * 0.52), (x + L * 0.07, cy - L * 0.42), (x - L * 0.07, cy - L * 0.42))
+    elif symbol == "elderly":
+        sym += _person(-L * 0.22, cy - L * 0.52, L * 0.95, stick=True) + _person(L * 0.22, cy - L * 0.52, L * 0.9)
+    elif symbol in ("deer", "horse"):
+        sym += _quadruped(L * 0.08, cy - L * 0.5, L * 0.9, symbol == "deer")
+        if symbol == "horse":
+            sym += _person(L * 0.08, cy + L * 0.02, L * 0.62, step=0.05)
+    elif symbol == "cyclist":
+        r = L * 0.2
+        for q in (-1, 1):
+            sym += ring_tris(q * L * 0.3, cy - L * 0.22, r * 0.78, r, 20)
+        a, b, c_ = (-L * 0.3, cy - L * 0.22), (L * 0.3, cy - L * 0.22), (-L * 0.02, cy - L * 0.22)
+        sym += thick([a, (-L * 0.16, cy + L * 0.14), (L * 0.18, cy + L * 0.14), c_, a], t * 0.7)
+        sym += thick([b, (L * 0.16, cy + L * 0.24), (L * 0.28, cy + L * 0.24)], t * 0.7) + thick([c_, (-L * 0.18, cy + L * 0.2)], t * 0.7)
+    elif symbol == "slippery":
+        sym += _car(0, cy - L * 0.08, L * 0.52)
+        for q in (-1, 1):
+            sym += thick([(q * L * 0.15, cy - L * 0.12), (q * L * 0.15 + L * 0.12, cy - L * 0.25), (q * L * 0.15 - L * 0.08, cy - L * 0.38),
+                          (q * L * 0.15 + L * 0.06, cy - L * 0.52)], t)
+    elif symbol == "queues":
+        for k, w_ in enumerate((0.42, 0.36, 0.3)):
+            sym += _car((k - 1) * L * 0.2, cy - L * 0.5 + k * L * 0.32, L * w_)
     else:                                       # generic: exclamation mark (also children / pedestrians / slippery)
         sym += quad_tris((-t * 1.2, cy - L * 0.1), (t * 1.2, cy - L * 0.1), (t * 1.6, cy + L * 0.5), (-t * 1.6, cy + L * 0.5))
         sym += disc_tris(0, cy - L * 0.32, t * 1.5, 12)
     if sym:
         out.append(("black", 2, sym))
+    return out
+
+
+def sign_reduce_bend(side):
+    """Bend warning (512) above a red REDUCE SPEED NOW plate (511)."""
+    out = [(m, l, [tuple((x, y + 0.34) for x, y in t) for t in tr]) for m, l, tr in sign_warning("bend_" + side)]
+    w, h, cy = 0.68, 0.52, -0.19
+    out += [("white", 0, poly_tris([(-w / 2, cy - h / 2), (w / 2, cy - h / 2), (w / 2, cy + h / 2), (-w / 2, cy + h / 2)])),
+            ("red", 1, poly_tris([(-w / 2 + .02, cy - h / 2 + .02), (w / 2 - .02, cy - h / 2 + .02), (w / 2 - .02, cy + h / 2 - .02), (-w / 2 + .02, cy + h / 2 - .02)]))]
+    for k, txt in enumerate(("REDUCE", "SPEED", "NOW")):
+        out.append(("white", 2, text_tris(txt, 0.105, char_w=0.06, stroke=0.018, gap=0.024, cy=cy + (1 - k) * 0.155)))
+    return out
+
+
+def sign_chevron(right, n=2, yellow=False, h=0.6):
+    """Sharp deviation board (515 / 515.1): n white chevrons on black."""
+    w = h * (1.0 if n == 1 else 0.75 * n)
+    b = 0.05 if yellow else 0.0
+    out = []
+    if yellow:
+        out.append(("yellow", 0, poly_tris([(-w / 2 - b, -h / 2 - b), (w / 2 + b, -h / 2 - b), (w / 2 + b, h / 2 + b), (-w / 2 - b, h / 2 + b)])))
+    out.append(("black", 1 if yellow else 0, poly_tris([(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)])))
+    q, a, t = (1 if right else -1), h * 0.32, h * 0.3
+    tris = []
+    for k in range(n):
+        c = -w / 2 + w * (k + 0.5) / n
+        x = c - q * (a + t) / 2
+        for e in (-1, 1):                               # arms from the tip (mid height) to the top / bottom edge
+            v = [(x, e * h * 0.42), (x + q * t, e * h * 0.42), (x + q * (a + t), 0), (x + q * a, 0)]
+            area = sum(v[i][0] * v[(i + 1) % 4][1] - v[(i + 1) % 4][0] * v[i][1] for i in range(4))
+            tris += quad_tris(*(v if area > 0 else v[::-1]))
+    out.append(("white", 2, tris))
     return out
 
 
@@ -488,6 +616,9 @@ def mapillary_face(value):
         if n not in (5, 10, 15, 20, 30, 40, 50, 60, 70):
             return None
         return sign_speed(n)
+    if v.startswith("warning--tw-chevron-"):            # warning--tw-chevron-<left|right>-<n>[y]
+        _, side, n = v.split("tw-")[1].split("-")
+        return sign_chevron(side == "right", int(n.rstrip("y")), n.endswith("y"))
     f = FACE_TABLE.get(v)
     return f() if f else None
 
@@ -545,16 +676,52 @@ FACE_TABLE = {
     "warning--traffic-merges-right--g2": lambda: sign_warning("merge_right"),
     "warning--children--g1": lambda: sign_warning("children"),
     "warning--children--g3": lambda: sign_warning("children"),
-    "warning--pedestrians-crossing--g5": lambda: sign_warning("pedestrians"),
-    "warning--pedestrians-crossing--g6": lambda: sign_warning("pedestrians"),
+    "warning--pedestrians-crossing--g5": lambda: sign_warning("zebra"),
+    "warning--pedestrians-crossing--g6": lambda: sign_warning("zebra"),
+    "warning--tw-pedestrians": lambda: sign_warning("pedestrians"),
+    "warning--tw-elderly": lambda: sign_warning("elderly"),
+    "warning--tw-queues": lambda: sign_warning("queues"),
+    "warning--tw-reduce-bend-left": lambda: sign_reduce_bend("left"),
+    "warning--tw-reduce-bend-right": lambda: sign_reduce_bend("right"),
     "warning--slippery-road-surface--g1": lambda: sign_warning("slippery"),
     "warning--other-danger--g1": lambda: sign_warning("danger"),
     "warning--roadworks--g3": lambda: sign_warning("danger"),
-    "warning--wild-animals--g2": lambda: sign_warning("danger"),
-    "warning--bicycles-crossing--g1": lambda: sign_warning("danger"),
-    "warning--offset-roads--g1": lambda: sign_warning("double_bend"),
+    "warning--wild-animals--g2": lambda: sign_warning("deer"),
+    "warning--bicycles-crossing--g1": lambda: sign_warning("cyclist"),
+    "warning--offset-roads--g1": lambda: sign_warning("staggered"),
     "warning--skewed-t-roads-right--g1": lambda: sign_warning("side_right"),
-    "warning--equestrians-crossing--g1": lambda: sign_warning("danger"),
+    "warning--equestrians-crossing--g1": lambda: sign_warning("horse"),
     "warning--height-restriction--g3": lambda: sign_warning("danger"),
     "warning--divided-highway-ends--g3": lambda: sign_warning("two_way"),
 }
+
+# names in data/sign_labels.json (signs Mapillary left unnamed, read from their photos) -> class used by the build
+LABEL_VALUES = {
+    "nsl": "regulatory--end-of-prohibition--g1", "keep-left": "regulatory--keep-left--g1", "keep-right": "regulatory--keep-right--g1",
+    "bollard": "regulatory--keep-left--g1", "turn-left": "regulatory--turn-left--g1", "turn-right": "regulatory--turn-right--g1",
+    "one-way": "regulatory--one-way-straight--g1", "mini-roundabout": "regulatory--roundabout--g1",
+    "bend-left": "warning--curve-left--g1", "bend-right": "warning--curve-right--g1",
+    "reduce-bend-left": "warning--tw-reduce-bend-left", "reduce-bend-right": "warning--tw-reduce-bend-right",
+    "double-bend": "warning--double-curve-first-left--g1", "staggered": "warning--offset-roads--g1",
+    "side-left": "warning--junction-with-a-side-road-perpendicular-left--g1",
+    "side-right": "warning--junction-with-a-side-road-perpendicular-right--g1",
+    "roundabout-ahead": "warning--roundabout--g1", "narrows": "warning--road-narrows--g1",
+    "narrows-left": "warning--road-narrows-left--g1", "narrows-right": "warning--road-narrows-right--g1",
+    "two-way": "warning--two-way-traffic--g1", "hump": "warning--road-bump--g1", "uneven": "warning--uneven-road--g1",
+    "slippery": "warning--slippery-road-surface--g1", "deer": "warning--wild-animals--g2", "horse": "warning--equestrians-crossing--g1",
+    "children": "warning--children--g1", "elderly": "warning--tw-elderly", "pedestrians": "warning--tw-pedestrians",
+    "zebra-ahead": "warning--pedestrians-crossing--g5", "signals-ahead": "warning--traffic-signals--g1",
+    "cyclists": "warning--bicycles-crossing--g1", "danger": "warning--other-danger--g1", "queues": "warning--tw-queues",
+    "give-way": "regulatory--yield--g1", "stop": "regulatory--stop--g1", "no-entry": "regulatory--no-entry--g1",
+    "no-right-turn": "regulatory--no-right-turn--g1", "no-left-turn": "regulatory--no-left-turn--g1",
+    "priority-over": "regulatory--priority-over-oncoming-vehicles--g1", "give-way-oncoming": "regulatory--give-way-to-oncoming-traffic--g1",
+    "no-stopping": "regulatory--no-stopping--g1", "no-through-road": "information--dead-end--g1",
+}
+
+
+def label_value(name):
+    if name.startswith("speed-"):
+        return f"regulatory--maximum-speed-limit-{name[6:]}--g1"
+    if name.startswith("chevron-"):
+        return "warning--tw-" + name
+    return LABEL_VALUES.get(name)
