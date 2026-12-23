@@ -1,6 +1,7 @@
 -- Top-down orthographic captures of the current level for QA (Tunbridge Wells map generator).
 -- Jobs: /tw_capture/jobs.json = {"height":120, "settle":4, "first_settle":20, "quit":true, "hq":true,
 --                                 "jobs":[{"name":"x","x":0,"y":0,"size":120}, ...]}
+-- A job with "eye":[x,y,h], "at":[x,y,h] (and "fov") is a view from the ground instead.
 -- Output: screenshots/tw_capture/<name>.png  (+ /tw_capture/done.txt when finished)
 local M = {}
 local cfg, idx, state, t = nil, 0, 'wait_level', 0
@@ -49,10 +50,21 @@ local function restore()
 end
 
 local function persp()
-  return (cfg.mode or 'ortho') == 'persp'
+  local j = cfg.jobs[idx]
+  return (cfg.mode or 'ortho') == 'persp' or (j and j.eye ~= nil)
 end
 
 local function place(j)
+  if j.eye then   -- view from the ground: eye / at = {x, y, metres above the terrain}, e.g. a driver looking at a sign
+    core_orthoCamera.enable(false)
+    local e = vec3(j.eye[1], j.eye[2], groundZ(j.eye[1], j.eye[2]) + j.eye[3])
+    local a = vec3(j.at[1], j.at[2], groundZ(j.at[1], j.at[2]) + j.at[3])
+    core_camera.setByName(0, 'free')
+    core_camera.globalCameraFunction('free', 'setPosition', e)
+    core_camera.globalCameraFunction('free', 'setRotation', quatFromDir((a - e):normalized(), vec3(0, 0, 1)))
+    core_camera.globalCameraFunction('free', 'setFOV', j.fov or 50)
+    return
+  end
   ortho.size = j.size or 120
   local z
   if persp() then
